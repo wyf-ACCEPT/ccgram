@@ -93,8 +93,10 @@ _HOOK_LOCK_TIMEOUT_SECONDS = 2.0
 # the session_map update for it waits longer than other hook reports.
 _SESSION_START_LOCK_TIMEOUT_SECONDS = 10.0
 _HOOK_LOCK_RETRY_SECONDS = 0.05
-_KNOWN_HOOK_PROVIDERS: frozenset[str] = frozenset({"claude", "pi", "codex", "gemini"})
-# Gemini uses --background because its command hooks have no native async option.
+_KNOWN_HOOK_PROVIDERS: frozenset[str] = frozenset(
+    {"claude", "pi", "codex", "gemini", "antigravity"}
+)
+# Gemini and Antigravity use --background because their command hooks run synchronously.
 _ASYNC_JSON_HOOK_PROVIDERS = frozenset({"codex", "pi"})
 
 
@@ -112,6 +114,7 @@ def _installable_events_for(provider_name: str) -> tuple[str, ...]:
 _CODEX_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("codex")
 _GEMINI_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("gemini")
 _PI_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("pi")
+_ANTIGRAVITY_HOOK_EVENTS: tuple[str, ...] = _installable_events_for("antigravity")
 
 
 def _codex_hooks_file() -> Path:
@@ -137,12 +140,20 @@ def _pi_hooks_file() -> Path:
     return Path.home() / ".pi" / "agent" / "hooks.json"
 
 
+def _antigravity_hooks_file() -> Path:
+    """Return the global Antigravity hooks.json path."""
+    override = os.environ.get("CCGRAM_ANTIGRAVITY_HOOKS_FILE", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".gemini" / "config" / "hooks.json"
+
+
 def _current_hook_command(provider_name: str = "claude") -> str:
     """Build the hook command bound to the current Python interpreter."""
     command = f"{shlex.quote(sys.executable)} -m ccgram.main hook"
     if provider_name != "claude":
         command += f" --provider {shlex.quote(provider_name)}"
-    if provider_name == "gemini":
+    if provider_name in {"gemini", "antigravity"}:
         command += " --background"
     return command
 
@@ -470,6 +481,8 @@ def _ensure_codex_feature_flag() -> int:
 _CODEX_HOOK_TIMEOUT_SECONDS = 5
 _GEMINI_HOOK_TIMEOUT_MS = 5_000
 _PI_HOOK_TIMEOUT_SECONDS = 5
+_ANTIGRAVITY_HOOK_TIMEOUT_SECONDS = 5
+_ANTIGRAVITY_HOOK_GROUP = "ccgram"
 
 
 def _install_codex_hook() -> int:
@@ -493,6 +506,185 @@ def _install_pi_hook() -> int:
     return _install_json_hooks(
         _pi_hooks_file(), "pi", _PI_HOOK_EVENTS, _PI_HOOK_TIMEOUT_SECONDS
     )
+
+
+def _handler_list_has_predicate(
+    handlers: list[Any], predicate: Callable[[str], bool]
+) -> bool:
+    for item in handlers:
+        if not isinstance(item, dict):
+            continue
+        cmd = item.get("command", "")
+        if isinstance(cmd, str) and predicate(cmd):
+            return True
+        nested = item.get("hooks")
+        if isinstance(nested, list) and _handler_list_has_predicate(nested, predicate):
+            return True
+    return False
+
+
+def _scan_antigravity_hook_events(
+    settings: dict[str, Any],
+    events: tuple[str, ...],
+    predicate: Callable[[str], bool],
+) -> dict[str, bool]:
+    """Scan Antigravity hooks.json top-level named hook groups."""
+    statuses = dict.fromkeys(events, False)
+    for group in settings.values():
+        if not isinstance(group, dict) or group.get("enabled") is False:
+            continue
+        for event_type in events:
+            handlers = group.get(event_type)
+            if isinstance(handlers, list) and _handler_list_has_predicate(
+                handlers, predicate
+            ):
+                statuses[event_type] = True
+    return statuses
+
+
+def _install_antigravity_hook() -> int:
+    """Install global Antigravity hooks into ~/.gemini/config/hooks.json."""
+    path = _antigravity_hooks_file()
+    settings = _load_json_settings(path)
+    if settings is None:
+        return 1
+    group = settings.setdefault(_ANTIGRAVITY_HOOK_GROUP, {})
+    if not isinstance(group, dict):
+        print(
+            f"Error reading {path}: {_ANTIGRAVITY_HOOK_GROUP} must be an object",
+            file=sys.stderr,
+        )
+        return 1
+    group.pop("enabled", None)
+
+    predicate = _json_hook_command_predicate("antigravity")
+    command = _current_hook_command("antigravity")
+    installed_count = 0
+    already_count = 0
+
+    for event_type in _ANTIGRAVITY_HOOK_EVENTS:
+        handlers = group.setdefault(event_type, [])
+        if not isinstance(handlers, list):
+            print(
+                f"Error reading {path}: {_ANTIGRAVITY_HOOK_GROUP}.{event_type} must be an array",
+                file=sys.stderr,
+            )
+            return 1
+        updated = False
+        matched = False
+        for item in handlers:
+            if not isinstance(item, dict):
+                continue
+            existing_cmd = item.get("command", "")
+            if isinstance(existing_cmd, str) and predicate(existing_cmd):
+                matched = True
+                if existing_cmd != command:
+                    item["command"] = command
+                    updated = True
+        if matched:
+            if updated:
+                installed_count += 1
+            else:
+                already_count += 1
+            continue
+        handlers.append(
+            {
+                "type": "command",
+                "command": command,
+                "timeout": _ANTIGRAVITY_HOOK_TIMEOUT_SECONDS,
+            }
+        )
+        installed_count += 1
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from .utils import atomic_write_json
+
+        atomic_write_json(path, settings)
+    except OSError as exc:
+        print(f"Error writing {path}: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"antigravity hooks installed in {path}: "
+        f"{installed_count} new, {already_count} already present"
+    )
+    return 0
+
+
+def _uninstall_antigravity_hook() -> int:
+    """Remove Antigravity ccgram hooks from ~/.gemini/config/hooks.json."""
+    path = _antigravity_hooks_file()
+    settings = _load_json_settings(path)
+    if settings is None:
+        return 1
+    if not settings:
+        print(f"No {path} found — nothing to uninstall.")
+        return 0
+    predicate = _json_hook_command_predicate("antigravity")
+    removed = 0
+    empty_groups: list[str] = []
+    for group_name, group in settings.items():
+        if not isinstance(group, dict):
+            continue
+        empty_events: list[str] = []
+        for event_name, handlers in group.items():
+            if not isinstance(handlers, list):
+                continue
+            kept: list[Any] = []
+            for item in handlers:
+                if isinstance(item, dict) and predicate(str(item.get("command", ""))):
+                    removed += 1
+                    continue
+                kept.append(item)
+            group[event_name] = kept
+            if not kept:
+                empty_events.append(event_name)
+        for event_name in empty_events:
+            group.pop(event_name, None)
+        if group_name == _ANTIGRAVITY_HOOK_GROUP and not (
+            set(group.keys()) - {"enabled"}
+        ):
+            empty_groups.append(group_name)
+    for group_name in empty_groups:
+        settings.pop(group_name, None)
+    if removed == 0:
+        print(f"No antigravity hooks found in {path} — nothing to remove.")
+        return 0
+    try:
+        from .utils import atomic_write_json
+
+        atomic_write_json(path, settings)
+    except OSError as exc:
+        print(f"Error writing {path}: {exc}", file=sys.stderr)
+        return 1
+    print(f"antigravity hooks removed from {path}: {removed}")
+    return 0
+
+
+def _antigravity_hook_status() -> int:
+    """Print Antigravity hook installation status."""
+    path = _antigravity_hooks_file()
+    settings = _load_json_settings(path)
+    if settings is None:
+        return 1
+    if not settings:
+        print(f"Not installed ({path} does not exist)")
+        return 1
+    predicate = _json_hook_command_predicate("antigravity")
+    statuses = _scan_antigravity_hook_events(
+        settings, _ANTIGRAVITY_HOOK_EVENTS, predicate
+    )
+    for event_type, installed in statuses.items():
+        status_str = "installed" if installed else "MISSING"
+        print(f"  {event_type}: {status_str}")
+    if all(statuses.values()):
+        print("All hooks installed")
+        return 0
+    missing = [
+        event_type for event_type, installed in statuses.items() if not installed
+    ]
+    print(f"Missing hooks: {', '.join(missing)}")
+    return 1
 
 
 def _uninstall_json_hooks(path: Path, provider_name: str) -> int:
@@ -582,18 +774,17 @@ def _install_hook(provider_name: str = "claude") -> int:  # noqa: PLR0912
 
     Returns 0 on success, 1 on error.
     """
-    match provider_name:
-        case "codex":
-            return _install_codex_hook()
-        case "gemini":
-            return _install_gemini_hook()
-        case "pi":
-            return _install_pi_hook()
-        case "claude":
-            pass
-        case _:
-            print(f"Unsupported hook provider: {provider_name}", file=sys.stderr)
-            return 1
+    non_claude = {
+        "codex": _install_codex_hook,
+        "gemini": _install_gemini_hook,
+        "pi": _install_pi_hook,
+        "antigravity": _install_antigravity_hook,
+    }
+    if provider_name in non_claude:
+        return non_claude[provider_name]()
+    if provider_name != "claude":
+        print(f"Unsupported hook provider: {provider_name}", file=sys.stderr)
+        return 1
     settings_file = _claude_settings_file()
     settings_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -685,6 +876,8 @@ def _uninstall_hook(provider_name: str = "claude") -> int:  # noqa: PLR0911
             return _uninstall_json_hooks(_gemini_settings_file(), "gemini")
         case "pi":
             return _uninstall_json_hooks(_pi_hooks_file(), "pi")
+        case "antigravity":
+            return _uninstall_antigravity_hook()
         case "claude":
             pass
         case _:
@@ -760,6 +953,8 @@ def _hook_status(provider_name: str = "claude") -> int:  # noqa: PLR0911
             )
         case "pi":
             return _json_hook_status(_pi_hooks_file(), "pi", _PI_HOOK_EVENTS)
+        case "antigravity":
+            return _antigravity_hook_status()
         case "claude":
             pass
         case _:
@@ -1391,10 +1586,76 @@ def _resolve_pi_transcript_path(session_id: str, cwd: str) -> str:
     return str(candidates[0][1]) if candidates else ""
 
 
+def _antigravity_brain_dirs() -> list[Path]:
+    """Return existing Antigravity brain directories without importing providers."""
+    override = os.environ.get("CCGRAM_ANTIGRAVITY_DATA_DIR", "").strip()
+    if override:
+        try:
+            resolved = Path(override).expanduser().resolve()
+        except OSError, ValueError:
+            return []
+        return [resolved] if resolved.is_dir() else []
+
+    home = Path.home()
+    candidates: list[Path] = []
+    app_data = os.environ.get("ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if app_data:
+        candidates.append(Path(app_data).expanduser() / "brain")
+    candidates.extend(
+        (
+            home / ".gemini" / "antigravity-cli" / "brain",
+            home / ".antigravity" / "brain",
+            home / ".config" / "antigravity" / "brain",
+            home / ".local" / "share" / "antigravity" / "brain",
+            home / ".gemini" / "antigravity" / "brain",
+        )
+    )
+    dirs: list[Path] = []
+    for candidate in candidates:
+        try:
+            expanded = candidate.expanduser().resolve()
+            if expanded.is_dir() and expanded not in dirs:
+                dirs.append(expanded)
+        except OSError:
+            continue
+    return dirs
+
+
+def _resolve_antigravity_transcript_path(session_id: str, transcript_path: str) -> str:
+    """Resolve an Antigravity conversation transcript across CLI/App brain layouts."""
+    if transcript_path:
+        cand = Path(transcript_path).expanduser()
+        if cand.is_file() and (not session_id or session_id in cand.parts):
+            try:
+                return str(cand.resolve())
+            except OSError:
+                return str(cand)
+    if not session_id:
+        return transcript_path
+    brain_dirs = _antigravity_brain_dirs()
+    for brain_dir in brain_dirs:
+        candidate = (
+            brain_dir / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        )
+        if candidate.is_file():
+            return str(candidate)
+    if brain_dirs:
+        return str(
+            brain_dirs[0]
+            / session_id
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+    return transcript_path
+
+
 def _resolve_transcript_path(
     provider_name: str, session_id: str, cwd: str, transcript_path: str
 ) -> str:
     """Return transcript path from payload or provider-specific fallback."""
+    if provider_name == "antigravity":
+        return _resolve_antigravity_transcript_path(session_id, transcript_path)
     if provider_name == "pi":
         if transcript_path and session_id in Path(transcript_path).name:
             return transcript_path
@@ -1457,7 +1718,11 @@ def _refresh_session_map_if_stale(
     reserve offset zero before consuming the marker.
     """
     existing = _read_session_map_entry(session_window_key)
-    if not existing and provider_name != "pi" and not recover_missing:
+    if (
+        not existing
+        and provider_name not in {"pi", "antigravity"}
+        and not recover_missing
+    ):
         return
     cwd = payload_cwd or existing.get("cwd", "")
     transcript_path = _resolve_transcript_path(
@@ -1493,6 +1758,7 @@ def _refresh_session_map_if_stale(
         tmux_session_name,
         provider_name,
         replay_from_start=replay_from_start,
+        started_at=_PROCESS_STARTED_AT,
     )
     if not existing:
         logger.info(
@@ -1848,7 +2114,12 @@ def _hook_event_is_actionable(
 ) -> bool:
     """Validate event support before persisting deferred Pi recovery state."""
     event = normalized.canonical_event_name
-    if event not in _HOOK_EVENT_TYPES and event not in {"PreCompact", "PostCompact"}:
+    if event not in _HOOK_EVENT_TYPES and event not in {
+        "PreCompact",
+        "PostCompact",
+        "UserPromptSubmit",
+        "PostToolUse",
+    }:
         logger.debug("Ignoring unhandled event: %s", event)
         return False
     if (
@@ -1882,17 +2153,26 @@ def _defer_unavailable_herdr_snapshot(
     return True
 
 
+def _exact_file_matches_session(
+    provider_name: str, session_id: str, transcript_path: str
+) -> bool:
+    if not transcript_path:
+        return False
+    path = Path(transcript_path)
+    if provider_name == "claude":
+        return path.stem.casefold() == session_id.casefold()
+    if provider_name == "antigravity":
+        return session_id.casefold() in {part.casefold() for part in path.parts}
+    return False
+
+
 def _session_start_replays_from_zero(
     provider_name: str, session_id: str, transcript_path: str
 ) -> bool:
-    """Reserve a fresh exact Claude file; never rewind existing Claude history."""
+    """Reserve a fresh exact Claude/Antigravity file; never rewind existing history."""
     if provider_name == "pi":
         return True
-    if (
-        provider_name != "claude"
-        or not transcript_path
-        or Path(transcript_path).stem.casefold() != session_id.casefold()
-    ):
+    if not _exact_file_matches_session(provider_name, session_id, transcript_path):
         return False
     try:
         Path(transcript_path).stat()
@@ -2068,7 +2348,27 @@ def _configure_hook_logging() -> None:
     )
 
 
-def _launch_hook_worker(provider_name: str | None) -> None:
+def _antigravity_hook_response(event_name: str) -> str:
+    """Return the valid JSON stdout response required by Antigravity hooks."""
+    if event_name == "Stop":
+        return '{"decision": "allow"}'
+    if event_name == "PreToolUse":
+        return '{"decision": "ask"}'
+    return "{}"
+
+
+def _antigravity_stdout_for_raw(raw_stdin: str) -> str:
+    try:
+        parsed = json.loads(raw_stdin)
+    except json.JSONDecodeError, ValueError:
+        return "{}"
+    if not isinstance(parsed, dict):
+        return "{}"
+    event = parsed.get("hookEventName") or parsed.get("hook_event_name")
+    return _antigravity_hook_response(event if isinstance(event, str) else "")
+
+
+def _launch_hook_worker(provider_name: str | None) -> str:
     """Detach reporting without retaining the provider's stdin/stdout pipes."""
     # Lazy: temporary-file machinery is only needed for detached hook handoff.
     from tempfile import TemporaryFile
@@ -2076,6 +2376,7 @@ def _launch_hook_worker(provider_name: str | None) -> None:
     # Lazy: resolve CCGRAM_DIR only when dispatching a background event.
     from .utils import ccgram_dir
 
+    raw_stdin = sys.stdin.read()
     command = [sys.executable, "-m", "ccgram.main", "hook"]
     if provider_name:
         command.extend(["--provider", provider_name])
@@ -2083,7 +2384,7 @@ def _launch_hook_worker(provider_name: str | None) -> None:
         log_path = ccgram_dir() / "hook.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryFile(mode="w+", encoding="utf-8") as payload:
-            payload.write(sys.stdin.read())
+            payload.write(raw_stdin)
             payload.seek(0)
             with log_path.open("ab") as log:
                 # A regular file avoids waiting for a slow worker to drain a pipe.
@@ -2096,6 +2397,7 @@ def _launch_hook_worker(provider_name: str | None) -> None:
                 )
     except OSError as exc:
         logger.warning("Failed to launch background hook: %s", exc)
+    return raw_stdin
 
 
 def hook_main(
@@ -2119,11 +2421,25 @@ def hook_main(
         sys.exit(_hook_status(provider_name or "claude"))
 
     if background:
-        _launch_hook_worker(provider_name)
+        raw_stdin = _launch_hook_worker(provider_name)
+        if provider_name == "antigravity":
+            print(_antigravity_stdout_for_raw(raw_stdin))
+        return
+
+    if provider_name == "antigravity":
+        raw_stdin = sys.stdin.read()
+        sys.stdin = __import__("io").StringIO(raw_stdin)
+        normalized = _process_hook_stdin(provider_name)
+        if normalized is not None:
+            print(_antigravity_hook_response(normalized.native_event_name))
+        else:
+            print(_antigravity_stdout_for_raw(raw_stdin))
         return
 
     normalized = _process_hook_stdin(provider_name)
-    if (
+    if normalized and normalized.provider_name == "antigravity":
+        print(_antigravity_hook_response(normalized.native_event_name))
+    elif (
         normalized
         and normalized.provider_name == "codex"
         and (normalized.canonical_event_name == "Stop")

@@ -38,7 +38,7 @@ Backend-neutral terminal-multiplexer seam (mirrors the `providers/` seam). Calle
 - `base.py` — `AgentProvider` protocol, `ProviderCapabilities`, event types.
 - `registry.py` — `ProviderRegistry` (name→factory, singleton cache).
 - `_jsonl.py` — shared launch, discovery, and terminal-status base behavior for JSONL-backed providers; transcript normalization belongs to the session core.
-- `claude.py`, `codex.py`, `gemini.py`, `pi.py` — provider implementations.
+- `claude.py`, `codex.py`, `gemini.py`, `pi.py`, `antigravity.py` — provider implementations. `antigravity.py` keeps `supports_hook=False` because fresh `agy` terminals stay sessionless until the first prompt, while `ccgram hook --provider antigravity --install` installs lifecycle hooks in `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `Stop`) and `discover_transcript` resolves per-window HUD / summary-DB identity before falling back to `last_conversations.json`.
 - `pi_format.py` — Pi session-header metadata reader. Message normalization and pending-tool tracking belong to `session_protocol/messages.py`.
 - `pi_discovery.py` — Pi command discovery (builtins + skills + prompts + `pi.registerCommand` scans).
 - `codex_status.py`, `codex_format.py` — Codex status snapshot + permission/tool prompt formatter.

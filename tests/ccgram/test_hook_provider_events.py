@@ -792,6 +792,28 @@ def test_gemini_after_agent_maps_to_stop(tmp_path: Path, monkeypatch) -> None:
             {"transcript_path": "/home/u/.codex/sess.jsonl"}, "codex", id="codex-path"
         ),
         pytest.param(
+            {
+                "transcriptPath": "/home/u/.gemini/antigravity-cli/brain/123/.system_generated/logs/transcript.jsonl"
+            },
+            "antigravity",
+            id="antigravity-cli-path-beats-gemini",
+        ),
+        pytest.param(
+            {
+                "transcriptPath": "/home/u/.gemini/antigravity/brain/123/.system_generated/logs/transcript.jsonl"
+            },
+            "antigravity",
+            id="antigravity-app-path-beats-gemini",
+        ),
+        pytest.param(
+            {
+                "conversationId": "d459df20-2b0d-4037-81f9-1d269c640b8d",
+                "hookEventName": "PreInvocation",
+            },
+            "antigravity",
+            id="antigravity-protojson",
+        ),
+        pytest.param(
             {"transcript_path": "/home/u/.gemini/sess.jsonl"},
             "gemini",
             id="gemini-path",
@@ -983,3 +1005,171 @@ def test_agterm_hook_recovery_still_replays_from_start(
 
     entry = json.loads((tmp_path / "session_map.json").read_text())["agterm:ABC"]
     assert entry.get("replay_from_start")
+
+
+def test_antigravity_hook_install_status_doctor_and_uninstall(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    from ccgram.doctor_cmd import _check_hooks
+
+    hooks_file = tmp_path / ".gemini" / "config" / "hooks.json"
+    hooks_file.parent.mkdir(parents=True)
+    hooks_file.write_text(
+        json.dumps(
+            {
+                "lint-checker": {
+                    "PostToolUse": [
+                        {
+                            "matcher": "run_command",
+                            "hooks": [{"type": "command", "command": "./lint.sh"}],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.delenv("CCGRAM_ANTIGRAVITY_HOOKS_FILE", raising=False)
+
+    assert _install_hook("antigravity") == 0
+    saved = json.loads(hooks_file.read_text())
+    assert "lint-checker" in saved
+    assert set(saved["ccgram"].keys()) == {"SessionStart", "PreInvocation", "Stop"}
+    for event_name in ("SessionStart", "PreInvocation", "Stop"):
+        handler = saved["ccgram"][event_name][0]
+        assert "--provider antigravity --background" in handler["command"]
+        assert handler["timeout"] == 5
+
+    status_code, msg, event_map = _check_hooks("antigravity")
+    assert status_code == "pass", msg
+    assert all(event_map.values())
+
+    with pytest.raises(SystemExit) as status_exit:
+        hook_main(status=True, provider_name="antigravity")
+    assert status_exit.value.code == 0
+
+    with pytest.raises(SystemExit) as uninstall_exit:
+        hook_main(uninstall=True, provider_name="antigravity")
+    assert uninstall_exit.value.code == 0
+
+    after = json.loads(hooks_file.read_text())
+    assert "lint-checker" in after
+    assert "ccgram" not in after
+    capsys.readouterr()
+
+
+def test_antigravity_hooks_bind_exact_hc_windows_and_resolve_cli_brain(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    state_dir = tmp_path / "ccgram"
+    monkeypatch.setenv("CCGRAM_DIR", str(state_dir))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    for var in (
+        "TMUX_PANE",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "CCGRAM_ANTIGRAVITY_DATA_DIR",
+        "ANTIGRAVITY_SOURCE_METADATA",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    proj = tmp_path / "Sessions"
+    proj.mkdir()
+    sid_a = "d459df20-2b0d-4037-81f9-1d269c640b8d"
+    sid_b = "c62b498c-7dcd-4ebd-afb4-a8dc149b7734"
+    cli_brain = tmp_path / ".gemini" / "antigravity-cli" / "brain"
+    tx_a = cli_brain / sid_a / ".system_generated" / "logs" / "transcript.jsonl"
+    tx_b = cli_brain / sid_b / ".system_generated" / "logs" / "transcript.jsonl"
+    tx_a.parent.mkdir(parents=True)
+    tx_b.parent.mkdir(parents=True)
+    tx_a.write_text('{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT"}\n')
+    tx_b.write_text('{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT"}\n')
+
+    # Antigravity emits ~/.gemini/antigravity/brain/... in payload even when CLI
+    # actually writes ~/.gemini/antigravity-cli/brain/...
+    bogus_payload_tx_a = (
+        tmp_path
+        / ".gemini"
+        / "antigravity"
+        / "brain"
+        / sid_a
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7s")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "conversationId": sid_a,
+                    "workspacePaths": [str(proj)],
+                    "transcriptPath": str(bogus_payload_tx_a),
+                    "hookEventName": "SessionStart",
+                }
+            )
+        ),
+    )
+    hook_main(provider_name="antigravity")
+    assert json.loads(capsys.readouterr().out) == {}
+
+    # Second window in the exact same Sessions/ directory binds independently,
+    # and PreInvocation heals a previously misbound entry.
+    session_map_file = state_dir / "session_map.json"
+    smap = json.loads(session_map_file.read_text())
+    smap["hc:hc-t7t"] = {
+        "schema_version": 1,
+        "session_id": "985e20a8-9111-462f-8b6d-55865c92530a",
+        "cwd": str(proj),
+        "window_name": "aivideo-3g",
+        "transcript_path": "/nonexistent/old.jsonl",
+        "provider_name": "antigravity",
+    }
+    session_map_file.write_text(json.dumps(smap))
+
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7t")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "conversationId": sid_b,
+                    "cwd": str(proj),
+                    "transcriptPath": str(tx_b),
+                    "hookEventName": "PreInvocation",
+                }
+            )
+        ),
+    )
+    hook_main(provider_name="antigravity")
+    assert json.loads(capsys.readouterr().out) == {}
+
+    # Subagent Stop in t7s must NOT hijack hc:hc-t7s, yet still emit allow JSON.
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7s")
+    monkeypatch.setattr(
+        sys,
+        "stdin",
+        io.StringIO(
+            json.dumps(
+                {
+                    "conversationId": "11111111-2222-3333-4444-555555555555",
+                    "rootConversationId": sid_a,
+                    "cwd": str(proj),
+                    "hookEventName": "Stop",
+                    "terminationReason": "NO_TOOL_CALL",
+                }
+            )
+        ),
+    )
+    hook_main(provider_name="antigravity")
+    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+
+    final_map = json.loads(session_map_file.read_text())
+    assert final_map["hc:hc-t7s"]["session_id"] == sid_a
+    assert final_map["hc:hc-t7s"]["transcript_path"] == str(tx_a.resolve())
+    assert final_map["hc:hc-t7s"]["started_at"] > 0
+    assert final_map["hc:hc-t7t"]["session_id"] == sid_b
+    assert final_map["hc:hc-t7t"]["transcript_path"] == str(tx_b.resolve())
+    assert final_map["hc:hc-t7t"]["started_at"] > 0

@@ -411,6 +411,69 @@ class TestAntigravityCwdMatching:
         assert event is not None
         assert event.session_id == "test-session-id"
 
+    def test_per_window_hud_win_and_tab_db_resolve_same_cwd_sessions(
+        self, tmp_path, monkeypatch
+    ):
+        import sqlite3
+
+        provider = AntigravityProvider()
+        data_root = tmp_path / ".gemini" / "antigravity-cli"
+        brain = data_root / "brain"
+        hud_dir = tmp_path / "hud"
+        hud_dir.mkdir()
+        proj = tmp_path / "Sessions"
+        proj.mkdir()
+
+        sid_chore = "d459df20-2b0d-4037-81f9-1d269c640b8d"
+        sid_video = "c62b498c-7dcd-4ebd-afb4-a8dc149b7734"
+        sid_hush = "1a8248da-637f-4963-af04-8948c7c9b00d"
+        for sid in (sid_chore, sid_video, sid_hush):
+            log_dir = brain / sid / ".system_generated" / "logs"
+            log_dir.mkdir(parents=True)
+            (log_dir / "transcript.jsonl").write_text(
+                '{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT"}\n'
+            )
+
+        # Workspace-global cache points only to sid_hush, as happens in real agy.
+        cache = data_root / "cache" / "last_conversations.json"
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({str(proj): sid_hush}))
+
+        db_path = data_root / "conversation_summaries.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)",
+            [
+                (sid_chore, "chore-2"),
+                (sid_video, "aivideo-3g"),
+                (sid_hush, "hush-2"),
+            ],
+        )
+        conn.commit()
+        conn.close()
+
+        (hud_dir / "agy-hud-win-t7s.json").write_text(
+            json.dumps({"conversation_id": sid_chore, "cwd": str(proj)})
+        )
+        (hud_dir / "agy-hud-tab-t7t").write_text("aivideo-3g")
+        (hud_dir / "agy-hud-tab-t80").write_text("brand-new-tab")
+
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+        monkeypatch.setenv("CCGRAM_ANTIGRAVITY_HUD_DIR", str(hud_dir))
+
+        ev_chore = provider.discover_transcript(str(proj), "hc:hc-t7s")
+        ev_video = provider.discover_transcript(str(proj), "hc:hc-t7t")
+        ev_new = provider.discover_transcript(str(proj), "hc:hc-t80")
+
+        assert ev_chore is not None and ev_chore.session_id == sid_chore
+        assert ev_video is not None and ev_video.session_id == sid_video
+        # Tab title "brand-new-tab" conflicts with sid_hush ("hush-2"), so it refuses
+        # to cross-bind to sid_hush.
+        assert ev_new is None
+
 
 class TestAntigravityResumeAndContinue:
     def test_resume_launch_args(self):

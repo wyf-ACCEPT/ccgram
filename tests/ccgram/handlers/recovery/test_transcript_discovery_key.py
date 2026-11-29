@@ -307,3 +307,117 @@ class TestBootstrapIdentity:
 
         spy.assert_not_called()
         assert result is True
+
+
+class TestAntigravityMultiWindowBindingGuards:
+    async def test_hook_authored_session_map_skips_heuristic_rediscovery(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        tx = tmp_path / "transcript.jsonl"
+        tx.write_text("{}\n")
+        ident = identity_state.IdentityProjection(
+            window_id="hc-t7s",
+            cwd=str(tmp_path),
+            session_id="d459df20-2b0d-4037-81f9-1d269c640b8d",
+            transcript_path=tx,
+            provider_name="antigravity",
+            window_name="chore-2",
+            approval_mode="default",
+        )
+        mock_id = MagicMock()
+        mock_id.get_identity.return_value = ident
+        monkeypatch.setattr(
+            "ccgram.handlers.recovery.transcript_discovery.identity_state", mock_id
+        )
+        monkeypatch.setattr(
+            "ccgram.handlers.recovery.transcript_discovery._detect_and_apply_provider",
+            AsyncMock(return_value=False),
+        )
+        monkeypatch.setattr(
+            "ccgram.handlers.recovery.transcript_discovery.session_map_sync"
+            ".has_hook_session_map_entry",
+            AsyncMock(return_value=True),
+        )
+        with patch(
+            "ccgram.handlers.recovery.transcript_discovery._complete_transcript_discovery",
+            new_callable=AsyncMock,
+        ) as complete_spy:
+            result = await discover_and_register_transcript(
+                "hc-t7s",
+                _window=_window_ref("hc-t7s", str(tmp_path), "agy"),
+                adapter=MagicMock(),
+            )
+        assert result is False
+        complete_spy.assert_not_awaited()
+
+    async def test_shared_cwd_antigravity_holds_existing_binding_against_global_cache(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        from ccgram.providers.base import SessionStartEvent
+
+        tx_a = tmp_path / "tx_a.jsonl"
+        tx_b = tmp_path / "tx_b.jsonl"
+        tx_a.write_text("{}\n")
+        tx_b.write_text("{}\n")
+        sid_a = "d459df20-2b0d-4037-81f9-1d269c640b8d"
+        sid_b = "c62b498c-7dcd-4ebd-afb4-a8dc149b7734"
+
+        ident_a = identity_state.IdentityProjection(
+            window_id="hc-t7s",
+            cwd=str(tmp_path),
+            session_id=sid_a,
+            transcript_path=tx_a,
+            provider_name="antigravity",
+            window_name="chore-2",
+            approval_mode="default",
+        )
+        ident_b = identity_state.IdentityProjection(
+            window_id="hc-t7t",
+            cwd=str(tmp_path),
+            session_id="",
+            transcript_path=None,
+            provider_name="antigravity",
+            window_name="aivideo-3g",
+            approval_mode="default",
+        )
+        mock_id = MagicMock()
+        mock_id.get_identity.side_effect = lambda wid: (
+            ident_a if wid == "hc-t7s" else ident_b
+        )
+        mock_id.get_session_id.return_value = ""
+        monkeypatch.setattr(
+            "ccgram.handlers.recovery.transcript_discovery.identity_state", mock_id
+        )
+
+        mock_router = MagicMock()
+        mock_router.iter_thread_bindings.return_value = [
+            (1, 3328, "hc-t7s"),
+            (1, 3340, "hc-t7t"),
+        ]
+        monkeypatch.setattr("ccgram.thread_router.thread_router", mock_router)
+
+        provider = MagicMock()
+        provider.discover_transcript.return_value = SessionStartEvent(
+            session_id=sid_b,
+            cwd=str(tmp_path),
+            transcript_path=str(tx_b),
+            window_key="hc:hc-t7s",
+        )
+        reg_mock = MagicMock()
+        monkeypatch.setattr(
+            "ccgram.handlers.recovery.transcript_discovery.session_map_sync"
+            ".register_hookless_session",
+            reg_mock,
+        )
+        monkeypatch.setattr(
+            "ccgram.providers.antigravity.has_exact_window_transcript",
+            lambda *_a: False,
+        )
+
+        await _find_and_register_transcript(
+            "hc-t7s",
+            ident_a,
+            [("antigravity", provider)],
+            pane_alive=True,
+        )
+        reg_mock.assert_not_called()
