@@ -945,6 +945,20 @@ class SessionMapSync:
             return False
         return True
 
+    async def has_hook_session_map_entry(self, window_id: str) -> bool:
+        """Return True when a hook-authored entry tracks ``window_id``."""
+        raw = await read_session_map_raw()
+        if not raw:
+            return False
+        key = _find_session_map_key(raw, window_id)
+        if key is None:
+            return False
+        try:
+            entry = parse_session_map_entry(raw[key])
+        except StateFileValidationError:
+            return False
+        return entry.started_at is not None and bool(entry.transcript_path)
+
     def _preserve_destination_provider_entry(
         self, window_id: str, info: dict[str, Any]
     ) -> bool:

@@ -14,7 +14,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import time
 from urllib.parse import unquote, urlparse
 
@@ -314,17 +316,174 @@ def _cached_resumable_sessions(
     return sessions
 
 
+_HC_LOCAL_ADDR_RE = re.compile(r"^t[0-9a-z]+$")
+
+
+def _hud_tmp_dir() -> Path:
+    override = os.environ.get("CCGRAM_ANTIGRAVITY_HUD_DIR", "").strip()
+    return Path(override).expanduser() if override else Path("/tmp")
+
+
+def _hc_terminal_address(window_key: str) -> str | None:
+    """Extract a local herdr-core terminal address (e.g. ``t7s``) from *window_key*."""
+    candidate = window_key.strip()
+    if candidate.casefold().startswith("hc:"):
+        candidate = candidate[3:]
+    if candidate.casefold().startswith("hc-"):
+        candidate = candidate[3:]
+    lowered = candidate.casefold()
+    return lowered if _HC_LOCAL_ADDR_RE.fullmatch(lowered) else None
+
+
+def _db_conversations_for_title(brain_dir: Path, title: str) -> list[str]:
+    db_path = brain_dir.parent / "conversation_summaries.db"
+    if not db_path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            rows = conn.execute(
+                "SELECT conversation_id FROM conversation_summaries WHERE title = ?",
+                (title,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error, OSError:
+        return []
+    return [
+        row[0]
+        for row in rows
+        if row and isinstance(row[0], str) and RESUME_ID_RE.fullmatch(row[0])
+    ]
+
+
+def _db_title_for_conversation(brain_dir: Path, session_id: str) -> str:
+    db_path = brain_dir.parent / "conversation_summaries.db"
+    if not db_path.is_file():
+        return ""
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            row = conn.execute(
+                "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
+                (session_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error, OSError:
+        return ""
+    return row[0].strip() if row and isinstance(row[0], str) else ""
+
+
+def _transcript_cwd_conflicts(log_file: Path, resolved_cwd: str) -> bool:
+    declared = _read_antigravity_workspace_cwd(log_file)
+    return declared is not None and declared != resolved_cwd
+
+
+def _hud_win_candidate(
+    brain_dirs: list[Path], resolved_cwd: str, addr: str
+) -> tuple[float, Path, str] | None:
+    win_file = _hud_tmp_dir() / f"agy-hud-win-{addr}.json"
+    try:
+        payload = json.loads(win_file.read_text(encoding="utf-8"))
+    except OSError, json.JSONDecodeError, ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    cid = payload.get("conversation_id")
+    if not isinstance(cid, str) or RESUME_ID_RE.fullmatch(cid) is None:
+        return None
+    raw_cwd = payload.get("cwd")
+    if (
+        isinstance(raw_cwd, str)
+        and raw_cwd.strip()
+        and _resolve_workspace_path(raw_cwd) != resolved_cwd
+    ):
+        return None
+    matches: list[tuple[float, Path, str]] = []
+    for brain_dir in brain_dirs:
+        log_file = _conversation_transcript(brain_dir, cid)
+        try:
+            mtime = log_file.stat().st_mtime
+        except OSError:
+            continue
+        if not _transcript_cwd_conflicts(log_file, resolved_cwd):
+            matches.append((mtime, log_file, cid))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _hud_tab_candidate(
+    brain_dirs: list[Path], resolved_cwd: str, addr: str
+) -> tuple[bool, str, tuple[float, Path, str] | None]:
+    tab_file = _hud_tmp_dir() / f"agy-hud-tab-{addr}"
+    try:
+        tab_title = tab_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False, "", None
+    if not tab_title:
+        return False, "", None
+    matches: list[tuple[float, Path, str]] = []
+    seen: set[str] = set()
+    for brain_dir in brain_dirs:
+        for cid in _db_conversations_for_title(brain_dir, tab_title):
+            if cid in seen:
+                continue
+            log_file = _conversation_transcript(brain_dir, cid)
+            try:
+                mtime = log_file.stat().st_mtime
+            except OSError:
+                continue
+            if _transcript_cwd_conflicts(log_file, resolved_cwd):
+                continue
+            seen.add(cid)
+            matches.append((mtime, log_file, cid))
+    if len(matches) > 1:
+        return True, tab_title, None
+    return False, tab_title, matches[0] if len(matches) == 1 else None
+
+
+def _window_specific_candidate(
+    brain_dirs: list[Path], resolved_cwd: str, window_key: str
+) -> tuple[bool, str, tuple[float, Path, str] | None]:
+    addr = _hc_terminal_address(window_key)
+    if addr is None:
+        return False, "", None
+    win_match = _hud_win_candidate(brain_dirs, resolved_cwd, addr)
+    if win_match is not None:
+        return False, "", win_match
+    return _hud_tab_candidate(brain_dirs, resolved_cwd, addr)
+
+
+def has_exact_window_transcript(cwd: str, window_key: str, session_id: str) -> bool:
+    """Return True when per-window HUD metadata maps *window_key* to *session_id*."""
+    resolved_cwd = _resolve_workspace_path(cwd) if cwd else None
+    if resolved_cwd is None:
+        return False
+    brain_dirs = get_antigravity_brain_dirs()
+    if not brain_dirs:
+        return False
+    ambiguous, _tab, match = _window_specific_candidate(
+        brain_dirs, resolved_cwd, window_key
+    )
+    return not ambiguous and match is not None and match[2] == session_id
+
+
 def _mapped_transcript_candidate(
     brain_dirs: list[Path],
     resolved_cwd: str,
     age_limit: float,
     now: float,
+    expected_title: str = "",
 ) -> tuple[bool, tuple[float, Path, str] | None]:
     candidates: list[tuple[float, Path, str]] = []
     for brain_dir in brain_dirs:
         session_id = _read_last_conversations(brain_dir).get(resolved_cwd)
         if session_id is None:
             continue
+        if expected_title:
+            actual_title = _db_title_for_conversation(brain_dir, session_id)
+            if actual_title and actual_title != expected_title:
+                continue
         log_file = _conversation_transcript(brain_dir, session_id)
         try:
             mtime = log_file.stat().st_mtime
@@ -343,6 +502,7 @@ class AntigravityProvider(JsonlProvider):
         name="antigravity",
         launch_command="agy",
         supports_hook=False,
+        hook_install_managed_by_ccgram=True,
         supports_resume=True,
         supports_resume_picker=True,
         supports_continue=True,
@@ -462,11 +622,17 @@ class AntigravityProvider(JsonlProvider):
         age_limit = _TRANSCRIPT_MAX_AGE_SECS if max_age is None else max_age
         now = time.time()
 
-        ambiguous_mapping, selected = _mapped_transcript_candidate(
-            brain_dirs, resolved_cwd, age_limit, now
+        ambiguous_window, expected_title, selected = _window_specific_candidate(
+            brain_dirs, resolved_cwd, window_key
         )
-        if ambiguous_mapping:
+        if ambiguous_window:
             return None
+        if selected is None:
+            ambiguous_mapping, selected = _mapped_transcript_candidate(
+                brain_dirs, resolved_cwd, age_limit, now, expected_title=expected_title
+            )
+            if ambiguous_mapping:
+                return None
         if selected is None:
             candidates: list[tuple[float, Path, str]] = []
             for brain_dir in brain_dirs:

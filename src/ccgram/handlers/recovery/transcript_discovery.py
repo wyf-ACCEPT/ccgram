@@ -11,6 +11,7 @@ Key components:
 """
 
 import asyncio
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
@@ -54,6 +55,58 @@ def _session_id_already_bound(session_id: str, window_id: str) -> bool:
         if identity_state.get_session_id(bound_window_id) == session_id:
             return True
     return False
+
+
+def _cwd_shared_by_bound_provider_window(
+    window_id: str, provider_name: str, cwd: str
+) -> bool:
+    """Return True when another bound window runs *provider_name* in *cwd*."""
+    if not cwd or not provider_name:
+        return False
+    from ...thread_router import thread_router
+
+    try:
+        iterator = thread_router.iter_thread_bindings()
+    except RuntimeError:
+        return False
+
+    for _user_id, _thread_id, bound_window_id in iterator:
+        if bound_window_id == window_id:
+            continue
+        other = identity_state.get_identity(bound_window_id)
+        if (
+            other is not None
+            and other.provider_name == provider_name
+            and other.cwd == cwd
+        ):
+            return True
+    return False
+
+
+def _should_hold_shared_cwd_binding(
+    window_id: str,
+    window_key: str,
+    identity: identity_state.IdentityProjection,
+    provider_name: str,
+    candidate_session_id: str,
+    transcript_path_str: str,
+) -> bool:
+    """Keep an existing Antigravity binding when workspace-global cache is shared."""
+    if (
+        provider_name != "antigravity"
+        or not identity.session_id
+        or identity.session_id == candidate_session_id
+        or not transcript_path_str
+        or not Path(transcript_path_str).is_file()
+    ):
+        return False
+    if not _cwd_shared_by_bound_provider_window(window_id, provider_name, identity.cwd):
+        return False
+    from ...providers.antigravity import has_exact_window_transcript
+
+    return not has_exact_window_transcript(
+        identity.cwd, window_key, candidate_session_id
+    )
 
 
 def _is_agent_origin(
@@ -187,7 +240,10 @@ async def _find_and_register_transcript(
     )
 
     for provider_name, provider in providers_to_try:
-        max_age = 0 if pane_alive else None
+        untracked_sessionless = (
+            provider_name == "antigravity" and not identity.session_id
+        )
+        max_age = None if (not pane_alive or untracked_sessionless) else 0
         event = await asyncio.to_thread(
             provider.discover_transcript,
             identity.cwd,
@@ -202,6 +258,21 @@ async def _find_and_register_transcript(
                 "Skipping discover result for window %s: session_id %s already bound",
                 window_id,
                 event.session_id,
+            )
+            continue
+
+        if _should_hold_shared_cwd_binding(
+            window_id,
+            window_key,
+            identity,
+            provider_name,
+            event.session_id,
+            transcript_path_str,
+        ):
+            logger.debug(
+                "Holding existing Antigravity binding %s for %s in shared cwd",
+                identity.session_id,
+                window_id,
             )
             continue
 
@@ -428,7 +499,13 @@ async def discover_and_register_transcript(
             new_identity=identity,
         )
 
-    if _hook_already_resolved(window_id, identity) and not process_restarted:
+    if not process_restarted and (
+        _hook_already_resolved(window_id, identity)
+        or (
+            bool(identity.transcript_path)
+            and await session_map_sync.has_hook_session_map_entry(window_id)
+        )
+    ):
         return False
 
     if not identity.cwd:
