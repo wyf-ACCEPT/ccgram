@@ -10,7 +10,10 @@ from ..pasted_content import unwrap_pasted_content
 from ..session_protocol.models import UNCONFIRMED_DELIVERY_MESSAGE, ProtocolError
 from .presence import remember_telegram_text
 
-_PENDING_INJECTION_TTL_S = 30.0
+# Busy agents queue pasted Telegram input until the active step or subagent batch
+# finishes, which often takes minutes. Match presence.py's 10 min window so late
+# transcript echoes are still suppressed rather than echoed as terminal input.
+_PENDING_INJECTION_TTL_S = 600.0
 _AGENT_EXITED_MESSAGE = (
     "Agent exited or shell access is not confirmed; recover the session or run "
     "/agent shell before sending input."

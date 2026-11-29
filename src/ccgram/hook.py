@@ -1650,6 +1650,82 @@ def _resolve_antigravity_transcript_path(session_id: str, transcript_path: str) 
     return transcript_path
 
 
+def _first_transcript_record(path: Path) -> dict[str, Any] | None:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                stripped = raw.strip()
+                if stripped:
+                    parsed = json.loads(stripped)
+                    return parsed if isinstance(parsed, dict) else None
+    except OSError, json.JSONDecodeError, ValueError:
+        return None
+    return None
+
+
+def _is_antigravity_subagent_transcript(transcript_path: str) -> bool | None:
+    """Return True for a subagent transcript, False for user, None if unknown."""
+    if not transcript_path:
+        return None
+    first = _first_transcript_record(Path(transcript_path))
+    if first is None:
+        return None
+    source = str(first.get("source", "")).upper()
+    kind = str(first.get("type", "")).upper()
+    if source == "SYSTEM" or kind == "SYSTEM_MESSAGE":
+        return True
+    if source in {"USER_EXPLICIT", "USER"} or kind == "USER_INPUT":
+        return False
+    return None
+
+
+_FIRST_TURN_MAX_BYTES = 32_768
+
+
+def _antigravity_is_first_turn(transcript_path: str) -> bool:
+    """Return True when an Antigravity transcript has no assistant turn yet."""
+    if not transcript_path:
+        return False
+    path = Path(transcript_path)
+    try:
+        if path.stat().st_size > _FIRST_TURN_MAX_BYTES:
+            return False
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return '"PLANNER_RESPONSE"' not in text
+
+
+def _should_skip_antigravity_subagent_hook(
+    normalized: NormalizedHookEvent,
+    session_window_key: str,
+    raw_transcript_path: str,
+) -> bool:
+    """Reject hooks from Antigravity subagents running inside a primary terminal."""
+    if normalized.provider_name != "antigravity":
+        return False
+    cwd = str(normalized.cwd) if normalized.cwd else ""
+    resolved_tx = _resolve_transcript_path(
+        "antigravity", normalized.session_id, cwd, raw_transcript_path
+    )
+    verdict = _is_antigravity_subagent_transcript(resolved_tx)
+    if verdict is not None:
+        return verdict
+    existing = _read_session_map_entry(session_window_key)
+    if (
+        not existing
+        or existing.get("provider_name") != "antigravity"
+        or existing.get("session_id") == normalized.session_id
+    ):
+        return False
+    for _ in range(6):
+        time.sleep(0.05)
+        verdict = _is_antigravity_subagent_transcript(resolved_tx)
+        if verdict is not None:
+            return verdict
+    return True
+
+
 def _resolve_transcript_path(
     provider_name: str, session_id: str, cwd: str, transcript_path: str
 ) -> str:
@@ -1739,12 +1815,21 @@ def _refresh_session_map_if_stale(
         )
     ):
         return
-    replay_from_start = (recover_missing and not existing and replay_recovered) or (
-        provider_name == "pi"
-        and (
-            not existing
-            or existing.get("session_id") != session_id
-            or not existing.get("transcript_path")
+    replay_from_start = (
+        (recover_missing and not existing and replay_recovered)
+        or (
+            provider_name == "pi"
+            and (
+                not existing
+                or existing.get("session_id") != session_id
+                or not existing.get("transcript_path")
+            )
+        )
+        or (
+            provider_name == "antigravity"
+            and bool(existing)
+            and existing.get("session_id") != session_id
+            and _antigravity_is_first_turn(transcript_path)
         )
     )
     # Split only the backend prefix; Herdr target IDs may contain colons.
@@ -2263,7 +2348,14 @@ def _process_hook_stdin(
         herdr_target_id=herdr_target_id,
         use_herdr_snapshot=use_herdr_snapshot,
     )
-    if located is None:
+    raw_tx = (
+        str(normalized.transcript_path)
+        if normalized.transcript_path
+        else herdr_transcript_path
+    )
+    if located is None or _should_skip_antigravity_subagent_hook(
+        normalized, located[0], raw_tx
+    ):
         return None
     session_window_key, _window_id, window_name = located
 

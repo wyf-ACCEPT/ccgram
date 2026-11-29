@@ -254,6 +254,25 @@ def _match_antigravity_cwd(log_file: Path, target_cwd: str) -> bool:
     return _read_antigravity_workspace_cwd(log_file, target_cwd=target_cwd) is not None
 
 
+def _is_subagent_transcript(log_file: Path) -> bool:
+    """Return True when line 0 marks an Antigravity subagent conversation."""
+    try:
+        with log_file.open(encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                payload = json.loads(stripped)
+                if not isinstance(payload, dict):
+                    return False
+                source = str(payload.get("source", "")).upper()
+                kind = str(payload.get("type", "")).upper()
+                return source == "SYSTEM" or kind == "SYSTEM_MESSAGE"
+    except OSError, json.JSONDecodeError, ValueError:
+        return False
+    return False
+
+
 def _collect_brain_candidates(
     brain_dir: Path, age_limit: float, now: float
 ) -> list[tuple[float, Path, str]]:
@@ -275,6 +294,8 @@ def _collect_brain_candidates(
         try:
             mtime = log_file.stat().st_mtime
             if age_limit > 0 and now - mtime > age_limit:
+                continue
+            if _is_subagent_transcript(log_file):
                 continue
             candidates.append((mtime, log_file, session_id))
         except OSError:

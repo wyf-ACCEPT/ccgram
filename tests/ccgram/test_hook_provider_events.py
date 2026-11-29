@@ -1146,25 +1146,59 @@ def test_antigravity_hooks_bind_exact_hc_windows_and_resolve_cli_brain(
     hook_main(provider_name="antigravity")
     assert json.loads(capsys.readouterr().out) == {}
 
-    # Subagent Stop in t7s must NOT hijack hc:hc-t7s, yet still emit allow JSON.
-    monkeypatch.setenv("HC_TERMINAL_ID", "t7s")
-    monkeypatch.setattr(
-        sys,
-        "stdin",
-        io.StringIO(
-            json.dumps(
-                {
-                    "conversationId": "11111111-2222-3333-4444-555555555555",
-                    "rootConversationId": sid_a,
-                    "cwd": str(proj),
-                    "hookEventName": "Stop",
-                    "terminationReason": "NO_TOOL_CALL",
-                }
-            )
-        ),
+    # Real Antigravity subagents omit rootConversationId from hook stdin; line 0
+    # of their transcript has source="SYSTEM" / type="SYSTEM_MESSAGE". Neither
+    # PreInvocation nor Stop may hijack hc:hc-t7s or append a Stop event.
+    sid_sub = "27430b20-4f59-40f1-96af-8fa9d1421e88"
+    tx_sub = cli_brain / sid_sub / ".system_generated" / "logs" / "transcript.jsonl"
+    tx_sub.parent.mkdir(parents=True)
+    tx_sub.write_text(
+        json.dumps(
+            {
+                "step_index": 0,
+                "source": "SYSTEM",
+                "type": "SYSTEM_MESSAGE",
+                "content": "<SYSTEM_MESSAGE>[Message] sender="
+                + sid_a
+                + "</SYSTEM_MESSAGE>",
+            }
+        )
+        + "\n"
     )
-    hook_main(provider_name="antigravity")
-    assert json.loads(capsys.readouterr().out) == {"decision": "allow"}
+    events_before = (
+        (state_dir / "events.jsonl").read_text()
+        if (state_dir / "events.jsonl").exists()
+        else ""
+    )
+    monkeypatch.setenv("HC_TERMINAL_ID", "t7s")
+    for sub_ev, expected_out in (
+        ("PreInvocation", {}),
+        ("Stop", {"decision": "allow"}),
+    ):
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps(
+                    {
+                        "conversationId": sid_sub,
+                        "cwd": str(proj),
+                        "transcriptPath": str(tx_sub),
+                        "hookEventName": sub_ev,
+                        "terminationReason": "NO_TOOL_CALL",
+                    }
+                )
+            ),
+        )
+        hook_main(provider_name="antigravity")
+        assert json.loads(capsys.readouterr().out) == expected_out
+
+    events_after = (
+        (state_dir / "events.jsonl").read_text()
+        if (state_dir / "events.jsonl").exists()
+        else ""
+    )
+    assert events_after == events_before
 
     final_map = json.loads(session_map_file.read_text())
     assert final_map["hc:hc-t7s"]["session_id"] == sid_a

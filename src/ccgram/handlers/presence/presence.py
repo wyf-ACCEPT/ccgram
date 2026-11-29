@@ -36,9 +36,9 @@ logger = structlog.get_logger()
 DESK = "desk"
 AWAY = "away"
 
-# A Telegram message can reach the transcript late (Claude Code queues input
-# while busy), long after the 30 s injection match expired; remember sent
-# texts this long so a late one is never mistaken for terminal input.
+# A Telegram message can reach the transcript late when an agent queues input
+# while busy; remember sent texts this long so a late echo is never mistaken for
+# terminal input.
 _TELEGRAM_TEXT_MEMORY_S = 600.0
 _TELEGRAM_TEXT_MAX = 50
 # A terminal prompt is only believed while the computer was touched recently.
