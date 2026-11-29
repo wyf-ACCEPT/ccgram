@@ -34,6 +34,7 @@ from ...providers.pi import PI_QUESTION_FOOTER
 from .pi_controls import (
     MENU_INSTRUCTION,
     MENU_BUTTON_INSTRUCTION,
+    MENU_NON_MODAL_INSTRUCTION,
     build_menu_keyboard,
 )
 from ...telegram_client import TelegramClient
@@ -213,6 +214,22 @@ def get_interactive_window(
 ) -> str | None:
     """Get the window ID for a user's chat/topic interactive mode."""
     return _interactive_mode.get(_interactive_key(user_id, thread_id, chat_id))
+
+
+def is_non_modal_interactive_window(
+    user_id: int,
+    thread_id: int | None = None,
+    *,
+    chat_id: int | None = None,
+    window_id: str | None = None,
+) -> bool:
+    """Whether the active interactive prompt on this topic is a non-modal banner."""
+    ikey = _interactive_key(user_id, thread_id, chat_id)
+    active_window = _interactive_mode.get(ikey)
+    if active_window is None or (window_id is not None and active_window != window_id):
+        return False
+    menu = _interactive_menus.get(ikey)
+    return bool(menu is not None and menu.non_modal)
 
 
 def get_interactive_pane(
@@ -1000,6 +1017,12 @@ async def handle_interactive_ui(
     )
 
 
+def _menu_instruction_line(menu: TerminalMenu) -> str:
+    if menu.non_modal:
+        return MENU_NON_MODAL_INSTRUCTION
+    return MENU_INSTRUCTION if menu.text_input else MENU_BUTTON_INSTRUCTION
+
+
 async def _send_interactive_ui(
     client: TelegramClient,
     user_id: int,
@@ -1057,7 +1080,7 @@ async def _send_interactive_ui(
         instruction_line=(
             "Unverified terminal view · 🔄 refresh or use the terminal"
             if advisory
-            else (MENU_INSTRUCTION if menu.text_input else MENU_BUTTON_INSTRUCTION)
+            else _menu_instruction_line(menu)
             if menu is not None
             else (
                 QUESTION_MULTI_INSTRUCTION_LINE

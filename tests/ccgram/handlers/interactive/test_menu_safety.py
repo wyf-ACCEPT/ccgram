@@ -264,3 +264,37 @@ async def test_antigravity_command_approval_taps_send_the_option_digit(display):
     assert call.args == (WINDOW, "1")
     assert call.kwargs["submit"] is False
     display.adapter.send_keys.assert_not_called()
+
+
+async def test_antigravity_subagent_approval_taps_send_ctrl_k_and_alt_j(display):
+    from ccgram.handlers.interactive import is_non_modal_interactive_window
+
+    capture = (
+        Path(__file__).parents[2]
+        / "providers"
+        / "fixtures"
+        / "antigravity_prompts"
+        / "subagent-approval.txt"
+    ).read_text(encoding="utf-8")
+    keyboard = await render(
+        display, AntigravityProvider().parse_terminal_status(capture)
+    )
+    labels = [button.text for row in keyboard.inline_keyboard for button in row]
+    assert labels == [
+        "✓ Approve (Ctrl+K)",
+        "↪ Inspect/Deny (Alt+J)",
+        "🔄",
+    ]
+    text = display.client.send_message.call_args.kwargs["text"]
+    assert "self needs approval for Bash" in text
+    assert "Background subagent waiting" in text
+    assert is_non_modal_interactive_window(USER, THREAD, chat_id=CHAT, window_id=WINDOW)
+
+    approve_cb = str(keyboard.inline_keyboard[0][0].callback_data)
+    await handle_interactive_callback(
+        display.query, USER, approve_cb, display.update, display.context
+    )
+    call = display.adapter.send_keys.call_args
+    assert call.args == (WINDOW, ["C-k"])
+    assert len(call.kwargs["expected_prompt"]) == 64
+    display.adapter.send_text.assert_not_called()

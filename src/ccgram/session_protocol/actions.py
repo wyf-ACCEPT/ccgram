@@ -436,9 +436,11 @@ class ActionExecutor:
             )
 
     def _validate_message_request(self, session_id: str, action: Action) -> None:
+        current = self.service.requests.get(session_id)
         if (
             action.kind == "message.send"
-            and self.service.requests.get(session_id)
+            and current
+            and not current.non_modal
             and not action.data.get("dismissRequest", False)
         ):
             raise ProtocolError(
@@ -547,7 +549,7 @@ class ActionExecutor:
     ) -> bool:
         backend = self.service.backend
         request = self.service.requests.get(session_id)
-        if request:
+        if request and not request.non_modal:
             if not await backend.send_key(target, "Escape"):
                 return False
             if not await self._prompt_gone(target):

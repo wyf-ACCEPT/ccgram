@@ -1,6 +1,6 @@
-"""Antigravity CLI (agy) approval, trust, and question overlays as verified menus.
+"""Antigravity CLI (agy) approval, trust, subagent, and question prompts as menus.
 
-Antigravity CLI 1.5.x renders three kinds of blocking interactive prompt:
+Antigravity CLI 1.5.x renders four kinds of interactive prompt:
 
 * tool/permission confirmations (``Run this command?``, ``Accept this file edit?``,
   ``Allow access to this file?``, ``Allow access to this URL?``, ``Allow calling
@@ -11,12 +11,12 @@ Antigravity CLI 1.5.x renders three kinds of blocking interactive prompt:
   ``enter Submit All``), ``← Back`` / ``→ Next`` question navigation, and
   ``Write-in...`` free-text input;
 * workspace trust confirmation on startup (``Do you trust the contents of this
-  project?`` with ``> Yes, I trust this folder`` / ``No, exit``).
-
-Every active prompt ends with a ``↑/↓ Navigate · …`` hint row followed only by
-the optional status line (0–6 rows; never a composer border ``─``). Excluding
-the trailing status line from ``raw_text`` keeps the prompt fingerprint stable
-across quota/timer refreshes.
+  project?`` with ``> Yes, I trust this folder`` / ``No, exit``);
+* non-modal background subagent fast-path approval cards (``│ <agent> needs
+  approval for <Tool>`` … ``│ ctrl+k approve``) that accept ``Ctrl+K``
+  (``subagent.approve_fast``) in place or ``Alt+J``
+  (``subagent.jump_to_waiting``) to inspect/deny in the subagent modal, while
+  leaving the main conversation composer open for normal text messages.
 """
 
 from __future__ import annotations
@@ -34,6 +34,15 @@ _HINT_CONTINUATION_RE = re.compile(
 _RULE_RE = re.compile(r"^\s*─{8,}\s*$")
 _MODAL_RULE_RE = re.compile(r"^\s*─{20,}\s*$")
 _POST_PROMPT_ACTIVITY_RE = re.compile(r"^(?:>\s|[●▸]\s)")
+_SUBAGENT_FOOTER_RE = re.compile(
+    r"^(\s*)([│┃▏▎▍▌|])\s*ctrl\+k\s+approve\b",
+    re.IGNORECASE,
+)
+_SUBAGENT_NEEDS_APPROVAL_RE = re.compile(
+    r"^\S.*?\bneeds approval(?:\s+for\s+\S.*)?$",
+    re.IGNORECASE,
+)
+_SUBAGENT_POST_OUTPUT_RE = re.compile(r"^\s*[●✦]\s")
 _APPROVAL_QUESTION_RE = re.compile(
     r"^\s*(?:"
     r"Run this command\?|"
@@ -55,6 +64,8 @@ _UNNUMBERED_PEER_RE = re.compile(r"^(\s{2,})(\S.*?)\s*$")
 _TIP_SPLIT_RE = re.compile(r"\s*·\s*")
 
 _MAX_TAIL_SCAN = 10
+_MAX_SUBAGENT_TAIL_SCAN = 25
+_MAX_SUBAGENT_CARD_LINES = 30
 _MAX_PROMPT_LINES = 60
 _MAX_OPTIONS = 9
 _MAX_LABEL = 40
@@ -64,10 +75,12 @@ _SUBMIT = TerminalControl("⏎ Submit", ("Enter",))
 _SUBMIT_ALL = TerminalControl("⏎ Submit All", ("Enter",))
 _BACK = TerminalControl("← Back", ("Left",))
 _NEXT = TerminalControl("→ Next", ("Right",))
+_SUBAGENT_APPROVE = TerminalControl("✓ Approve (Ctrl+K)", ("C-k",))
+_SUBAGENT_JUMP = TerminalControl("↪ Inspect/Deny (Alt+J)", ("M-j",))
 
 
 def parse_antigravity_prompt(pane_text: str) -> StatusUpdate | None:
-    """Return the active Antigravity approval, trust, or question as a menu."""
+    """Return the active Antigravity approval, trust, subagent, or question menu."""
     lines = [line.rstrip() for line in _ANSI_RE.sub("", pane_text).splitlines()]
     while lines and not lines[-1]:
         lines.pop()
@@ -75,16 +88,89 @@ def parse_antigravity_prompt(pane_text: str) -> StatusUpdate | None:
         return None
 
     footer = _find_footer(lines)
-    if footer is None:
+    if footer is not None:
+        footer_idx, tips = footer
+        modal = _extract_ruled_modal(lines, footer_idx)
+        prompt = (
+            _build_ruled_prompt(modal[0], modal[1], tips)
+            if modal is not None
+            else _build_trust_prompt(lines, footer_idx)
+        )
+        if prompt is not None:
+            return prompt
+
+    return _parse_subagent_approval(lines)
+
+
+def _parse_subagent_approval(lines: list[str]) -> StatusUpdate | None:
+    """Parse a non-modal ``│ <agent> needs approval … │ ctrl+k approve`` card."""
+    found = _find_subagent_footer(lines)
+    if found is None:
         return None
-    footer_idx, tips = footer
+    footer_idx, indent, bar_char = found
+    body = _extract_subagent_card(lines, footer_idx, indent, bar_char)
+    if body is None:
+        return None
+    return StatusUpdate(
+        raw_text="\n".join(body).strip(),
+        display_label="AntigravitySubagentApproval",
+        is_interactive=True,
+        ui_type="AntigravitySubagentApproval",
+        menu=TerminalMenu(
+            controls=(_SUBAGENT_APPROVE, _SUBAGENT_JUMP),
+            text_input=False,
+            non_modal=True,
+        ),
+    )
 
-    modal = _extract_ruled_modal(lines, footer_idx)
-    if modal is not None:
-        section_label, body = modal
-        return _build_ruled_prompt(section_label, body, tips)
 
-    return _build_trust_prompt(lines, footer_idx)
+def _find_subagent_footer(lines: list[str]) -> tuple[int, str, str] | None:
+    """Locate ``│ ctrl+k approve`` near the bottom with no new turn output below."""
+    scan_start = max(0, len(lines) - _MAX_SUBAGENT_TAIL_SCAN)
+    for idx in range(len(lines) - 1, scan_start - 1, -1):
+        match = _SUBAGENT_FOOTER_RE.match(lines[idx])
+        if match is None:
+            continue
+        if any(_SUBAGENT_POST_OUTPUT_RE.match(row) for row in lines[idx + 1 :]):
+            return None
+        return idx, match.group(1), match.group(2)
+    return None
+
+
+def _strip_bar_prefix(row: str, bar_prefix: str) -> str | None:
+    if not row.startswith(bar_prefix):
+        return None
+    rest = row[len(bar_prefix) :]
+    return rest[1:] if rest.startswith(" ") else rest
+
+
+def _extract_subagent_card(
+    lines: list[str], footer_idx: int, indent: str, bar_char: str
+) -> list[str] | None:
+    """Collect card lines upward from ``footer_idx`` to ``needs approval``."""
+    bar_prefix = f"{indent}{bar_char}"
+    lower = max(0, footer_idx - _MAX_SUBAGENT_CARD_LINES)
+    collected: list[str] = []
+    found_header = False
+    for idx in range(footer_idx - 1, lower - 1, -1):
+        row = lines[idx]
+        inner = _strip_bar_prefix(row, bar_prefix)
+        if inner is not None:
+            stripped = inner.strip()
+            collected.append(inner.rstrip())
+            if _SUBAGENT_NEEDS_APPROVAL_RE.match(stripped):
+                found_header = True
+                break
+            continue
+        if not row.strip() or _RULE_RE.match(row):
+            break
+        collected.append(row.strip())
+    if not found_header:
+        return None
+    collected.reverse()
+    while collected and not collected[-1].strip():
+        collected.pop()
+    return collected if collected else None
 
 
 def _find_footer(lines: list[str]) -> tuple[int, list[str]] | None:

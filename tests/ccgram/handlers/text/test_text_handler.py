@@ -1160,3 +1160,35 @@ class TestUnknownAgentStateDoesNotClearTheMarker:
         assert not lifecycle_strategy.is_dead_notified(100, 42, "@0")
         mock_router.unbind_thread.assert_not_called()
         mock_sync_provider.assert_awaited_once()
+
+
+async def test_non_modal_interactive_banner_skips_escape_dismissal() -> None:
+    message = AsyncMock()
+    message.chat.id = -100123
+    message.message_id = 77
+    message.from_user = SimpleNamespace(id=100, first_name="Jason")
+    message.reply_to_message = None
+    client = AsyncMock()
+
+    with (
+        patch(f"{_TH}.enqueue_status_update", new_callable=AsyncMock),
+        patch(f"{_TH}.cancel_bash_capture"),
+        patch(f"{_TH}.get_interactive_window", return_value="hc-t7t"),
+        patch(f"{_TH}.is_non_modal_interactive_window", return_value=True),
+        patch(
+            f"{_TH}._dismiss_interactive_prompt", new_callable=AsyncMock
+        ) as mock_dismiss,
+        patch(
+            f"{_TH}.send_telegram_to_window",
+            new_callable=AsyncMock,
+            return_value=(True, ""),
+        ) as mock_send,
+        patch(f"{_TH}.ack_reaction", new_callable=AsyncMock),
+    ):
+        delivered = await _forward_message(
+            "hc-t7t", 100, 42, "continue main task", client, message
+        )
+
+    assert delivered is True
+    mock_dismiss.assert_not_awaited()
+    mock_send.assert_awaited_once()

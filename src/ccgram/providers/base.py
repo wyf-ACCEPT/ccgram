@@ -81,6 +81,7 @@ class TerminalMenu:
 
     controls: tuple[TerminalControl, ...]
     text_input: bool = False
+    non_modal: bool = False
 
 
 @dataclass(frozen=True, slots=True)

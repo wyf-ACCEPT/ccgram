@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from ccgram.providers.base import TerminalControl, TerminalMenu
 from ccgram.session_protocol.actions import parse_action
 from ccgram.session_protocol.backend import Prompt
 from ccgram.session_protocol.input_lock import input_lock
@@ -101,6 +102,24 @@ async def test_unconfirmed_dismissal_never_forwards_text(service, backend):
     )
     assert result.outcome != "sent"
     assert backend.sent == [("key", "Escape", False)]
+    assert service.requests.get(session.id) is not None
+
+
+async def test_non_modal_prompt_forwards_text_without_escape(service, backend):
+    non_modal_menu = TerminalMenu(
+        controls=(TerminalControl("✓ Approve (Ctrl+K)", ("C-k",)),),
+        text_input=False,
+        non_modal=True,
+    )
+    backend.current_prompt = Prompt(
+        "self needs approval for Bash",
+        "AntigravitySubagentApproval",
+        menu=non_modal_menu,
+    )
+    session = (await service.list_sessions())[0]
+    result, status = await service.execute(session.id, action(text="main agent msg"))
+    assert status == 200 and result.outcome == "sent"
+    assert backend.sent == [("text", "main agent msg", True)]
     assert service.requests.get(session.id) is not None
 
 

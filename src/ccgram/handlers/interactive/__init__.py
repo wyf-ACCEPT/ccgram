@@ -29,6 +29,7 @@ from .interactive_ui import (
     get_interactive_pane as get_interactive_pane,
     get_interactive_window,
     handle_interactive_ui,
+    is_non_modal_interactive_window,
     pane_has_interactive_prompt as pane_has_interactive_prompt,
     set_interactive_mode,
     settle_free_text_answer,
@@ -54,6 +55,7 @@ __all__ = [
     "get_interactive_window",
     "handle_interactive_callback",
     "handle_interactive_ui",
+    "is_non_modal_interactive_window",
     "match_interactive_prefix",
     "set_interactive_mode",
 ]

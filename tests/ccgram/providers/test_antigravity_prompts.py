@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from ccgram.multiplexer.hc import translate_key
 from ccgram.providers.antigravity import AntigravityProvider
 from ccgram.providers.antigravity_prompts import parse_antigravity_prompt
 from ccgram.providers.base import TerminalControl
@@ -147,3 +148,58 @@ def test_unrelated_selector_with_navigate_footer_stays_unverified() -> None:
         "  ↑/↓ Navigate · enter Confirm · esc Cancel\n"
     )
     assert parse_antigravity_prompt(capture) is None
+
+
+def test_subagent_fast_approval_banner_exposes_ctrl_k_and_alt_j() -> None:
+    capture = _capture("subagent-approval")
+
+    status = AntigravityProvider().parse_terminal_status(capture)
+
+    assert status is not None
+    assert status.is_interactive
+    assert not status.ui_advisory
+    assert status.ui_type == "AntigravitySubagentApproval"
+    assert status.menu is not None
+    assert not status.menu.text_input
+    assert status.menu.non_modal is True
+    assert status.menu.controls == (
+        TerminalControl("✓ Approve (Ctrl+K)", ("C-k",)),
+        TerminalControl("↪ Inspect/Deny (Alt+J)", ("M-j",)),
+    )
+    assert translate_key(status.menu.controls[0].keys[0]) == "ctrl+k"
+    assert translate_key(status.menu.controls[1].keys[0]) == "alt+j"
+    assert status.raw_text.startswith("self needs approval for Bash")
+    assert (
+        "● Bash(python3 6y-AiDramaOverseas/pipeline/tabula.py render" in status.raw_text
+    )
+    assert "ctrl+k approve" not in status.raw_text
+    assert "How's the CLI experience" not in status.raw_text
+    assert "Gemini 4 Carbon" not in status.raw_text
+
+
+def test_subagent_approval_fingerprint_ignores_main_turn_and_hud_updates() -> None:
+    first = _capture("subagent-approval")
+    later = (
+        first.replace("● Editing 1 file", "● Edited 1 file")
+        .replace("↻43m", "↻42m")
+        .replace("$124.40", "$124.85")
+    )
+
+    a = parse_antigravity_prompt(first)
+    b = parse_antigravity_prompt(later)
+
+    assert a is not None and b is not None
+    assert a.raw_text == b.raw_text
+
+
+def test_subagent_approval_scrolled_above_new_turn_output_is_ignored() -> None:
+    capture = _capture("subagent-approval") + "\n● Ran 1 background task\n"
+    assert parse_antigravity_prompt(capture) is None
+
+
+def test_full_approval_modal_takes_precedence_over_subagent_card() -> None:
+    combined = _capture("subagent-approval") + "\n" + _capture("command-approval")
+    status = parse_antigravity_prompt(combined)
+
+    assert status is not None
+    assert status.ui_type == "AntigravityApproval"
