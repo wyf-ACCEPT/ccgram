@@ -1,0 +1,14 @@
+Accessing workspace:
+
+/tmp/agy-ccgram-probe
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+[Gemini 4 Carbon (Medium)] agy-ccgram-probe | Ctx ░░░░░░░░░░ 0% | 💰 ~$17.99/$49.08
+authenticating
