@@ -20,6 +20,10 @@ MENU_INSTRUCTION = (
 MENU_BUTTON_INSTRUCTION = (
     MENU_MARKER + "\nUse the buttons below; this menu does not accept text."
 )
+MENU_NON_MODAL_INSTRUCTION = (
+    MENU_MARKER + "\n"
+    "Background subagent waiting · tap a button below, or send messages normally."
+)
 MENU_EXPIRED = "This menu has expired. Reply to the current menu."
 _BUTTONS_PER_ROW = 2
 

@@ -43,7 +43,7 @@ from ...worktrees import (
     validate_branch_name,
     worktree_path_for,
 )
-from ..interactive import get_interactive_window
+from ..interactive import get_interactive_window, is_non_modal_interactive_window
 from ..interactive.interactive_ui import get_interactive_prompt_fingerprint
 from ..messaging_pipeline.message_queue import enqueue_status_update
 from ..live.pane_callbacks import apply_pane_rename
@@ -807,7 +807,13 @@ async def _forward_message(
         user_id, thread_id, chat_id=message.chat.id
     )
     interactive_dismissed = False
-    if interactive_window and interactive_window == window_id:
+    if (
+        interactive_window
+        and interactive_window == window_id
+        and not is_non_modal_interactive_window(
+            user_id, thread_id, chat_id=message.chat.id, window_id=window_id
+        )
+    ):
         if await _answer_free_text_option(
             user_id,
             thread_id,

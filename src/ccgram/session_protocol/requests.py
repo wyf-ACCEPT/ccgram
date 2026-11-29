@@ -79,6 +79,7 @@ class OpenRequest:
     hook: PendingHook | None = None
     # Unmatched evidence also invalidates an in-flight dismissal when replaced.
     observed_hook: PendingHook | None = None
+    non_modal: bool = False
 
 
 def _question_label(hook: PendingHook, label: str) -> str | None:
@@ -257,12 +258,14 @@ class RequestStore:
             (hook is not None and bound == (hook, prompt.fingerprint, version))
             or self._match(hook, conversation_id, prompt)
         )
+        non_modal = bool(prompt.menu and prompt.menu.non_modal)
         if (
             current
             and current.binding_version == version
             and current.fingerprint == prompt.fingerprint
             and current.hook == (hook if structured else None)
             and current.observed_hook == self._hooks.get(session_id)
+            and current.non_modal == non_modal
         ):
             return current
         if current:
@@ -306,6 +309,7 @@ class RequestStore:
             answers,
             hook if structured else None,
             self._hooks.get(session_id),
+            non_modal=non_modal,
         )
         self._open[session_id] = opened
         self.hub.publish("request.opened", session_id, request)
