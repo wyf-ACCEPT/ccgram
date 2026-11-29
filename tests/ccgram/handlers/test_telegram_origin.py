@@ -71,6 +71,20 @@ def test_expired_injection_does_not_suppress_terminal_input() -> None:
         assert consume_telegram_injection(1, "@1", 42, "hello") is False
 
 
+def test_queued_injection_survives_busy_agent_turn_beyond_30_seconds() -> None:
+    with patch("ccgram.handlers.telegram_origin.time.monotonic", return_value=100.0):
+        remember_telegram_injection(1, "hc-t7t", 3340, "怎么样了现在？", -1004477516122)
+
+    # 46s later (after active step completes and queued input hits transcript):
+    with patch("ccgram.handlers.telegram_origin.time.monotonic", return_value=146.0):
+        assert (
+            consume_telegram_injection(
+                1, "hc-t7t", 3340, "怎么样了现在？", -1004477516122
+            )
+            is True
+        )
+
+
 def test_injection_is_scoped_to_its_bound_topic() -> None:
     remember_telegram_injection(1, "@1", 42, "hello", -100)
 

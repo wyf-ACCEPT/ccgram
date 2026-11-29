@@ -474,6 +474,32 @@ class TestAntigravityCwdMatching:
         # to cross-bind to sid_hush.
         assert ev_new is None
 
+    def test_subagent_transcripts_are_excluded_from_discovery_and_resume(
+        self, tmp_path, monkeypatch
+    ):
+        provider = AntigravityProvider()
+        brain = tmp_path / ".gemini" / "antigravity-cli" / "brain"
+        proj = tmp_path / "Sessions"
+        proj.mkdir()
+
+        sub_dir = brain / "subagent-uuid" / ".system_generated" / "logs"
+        sub_dir.mkdir(parents=True)
+        (sub_dir / "transcript.jsonl").write_text(
+            json.dumps(
+                {
+                    "step_index": 0,
+                    "source": "SYSTEM",
+                    "type": "SYSTEM_MESSAGE",
+                    "cwd": f"file://{proj.resolve()}",
+                }
+            )
+            + "\n"
+        )
+
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+        assert provider.discover_transcript(str(proj), "shared:@0") is None
+        assert provider.discover_resumable_sessions(cwd=str(proj)) == []
+
 
 class TestAntigravityResumeAndContinue:
     def test_resume_launch_args(self):
