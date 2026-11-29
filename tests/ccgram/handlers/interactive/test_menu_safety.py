@@ -15,6 +15,7 @@ from ccgram.handlers.interactive.interactive_ui import (
     clear_interactive_msg,
     handle_interactive_ui,
 )
+from ccgram.providers.antigravity import AntigravityProvider
 from ccgram.providers.base import StatusUpdate, TerminalControl, TerminalMenu
 from ccgram.providers.codex import CodexProvider
 
@@ -227,5 +228,39 @@ async def test_codex_tool_approval_taps_send_the_option_digit(display):
     )
     call = display.adapter.send_text.call_args
     assert call.args == (WINDOW, "2")
+    assert call.kwargs["submit"] is False
+    display.adapter.send_keys.assert_not_called()
+
+
+async def test_antigravity_command_approval_taps_send_the_option_digit(display):
+    capture = (
+        Path(__file__).parents[2]
+        / "providers"
+        / "fixtures"
+        / "antigravity_prompts"
+        / "command-approval.txt"
+    ).read_text(encoding="utf-8")
+    keyboard = await render(
+        display, AntigravityProvider().parse_terminal_status(capture)
+    )
+    labels = [button.text for row in keyboard.inline_keyboard for button in row]
+    assert labels == [
+        "1. Yes, run command",
+        "2. Yes, and always allow in this…",
+        "3. Yes, and always allow for commands that…",
+        "4. No, cancel",
+        "⎋ Esc",
+        "🔄",
+    ]
+    text = display.client.send_message.call_args.kwargs["text"]
+    assert "Run this command?" in text
+    assert "Unverified" not in text
+
+    data = str(keyboard.inline_keyboard[0][0].callback_data)
+    await handle_interactive_callback(
+        display.query, USER, data, display.update, display.context
+    )
+    call = display.adapter.send_text.call_args
+    assert call.args == (WINDOW, "1")
     assert call.kwargs["submit"] is False
     display.adapter.send_keys.assert_not_called()

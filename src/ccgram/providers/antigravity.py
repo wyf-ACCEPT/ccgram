@@ -19,11 +19,13 @@ import time
 from urllib.parse import unquote, urlparse
 
 from ccgram.providers._jsonl import JsonlProvider
+from ccgram.providers.antigravity_prompts import parse_antigravity_prompt
 from ccgram.providers.base import (
     ProviderCapabilities,
     RESUME_ID_RE,
     ResumableSession,
     SessionStartEvent,
+    StatusUpdate,
 )
 
 _TRANSCRIPT_MAX_AGE_SECS = 120.0
@@ -385,6 +387,15 @@ class AntigravityProvider(JsonlProvider):
             args.append("--continue")
 
         return " ".join(args)
+
+    def parse_terminal_status(
+        self,
+        pane_text: str,
+        *,
+        pane_title: str = "",  # noqa: ARG002
+    ) -> StatusUpdate | None:
+        """Parse Antigravity confirmation, trust, and ask_question prompts."""
+        return parse_antigravity_prompt(pane_text)
 
     def discover_resumable_sessions(
         self,

@@ -1,0 +1,120 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.20
+     ▀▀▀▀▀▀       dev@example.com (Google AI Ultra)
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (Medium)
+   ▄▀▀    ▀▀▄     /tmp/agy-ccgram-probe
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Run `curl -sI https://example.com` in the terminal and tell me the HTTP status.
+
+● Ran (curl -sI https://example.com) (ctrl+o to expand)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Command
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   curl -sI https://example.com
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'curl -sI https://example.com'
+  3. Yes, and always allow for commands that start with 'curl -sI https://example.com' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+[Gemini 3.8 Flash ◑ med] agy-ccgram-probe | Ctx ░░░░░░░░░░ 0% (0/1M) | 💰 ~$18.84/$49.93
+1p 5h █░░░░░░░░░ 8% ↻3h54m · 7d █░░░░░░░░░ 8% ↻6d7h  |  3p 5h ░░░░░░░░░░ 0% · 7d ░░░░░░░░░░ 0%
+▸▸ accept-edits mode on | working
