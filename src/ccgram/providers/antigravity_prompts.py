@@ -64,7 +64,7 @@ _UNNUMBERED_PEER_RE = re.compile(r"^(\s{2,})(\S.*?)\s*$")
 _TIP_SPLIT_RE = re.compile(r"\s*·\s*")
 
 _MAX_TAIL_SCAN = 10
-_MAX_SUBAGENT_TAIL_SCAN = 25
+_MAX_SUBAGENT_TAIL_SCAN = 45
 _MAX_SUBAGENT_CARD_LINES = 30
 _MAX_PROMPT_LINES = 60
 _MAX_OPTIONS = 9
@@ -125,14 +125,23 @@ def _parse_subagent_approval(lines: list[str]) -> StatusUpdate | None:
 
 
 def _find_subagent_footer(lines: list[str]) -> tuple[int, str, str] | None:
-    """Locate ``│ ctrl+k approve`` near the bottom with no new turn output below."""
+    """Locate ``│ ctrl+k approve`` near the bottom with no new turn output below.
+
+    The card sits right above the composer. Everything from the composer's
+    full-width rule down (prompt, the active-items tray listing running
+    subagents as ``● Agent(...)`` rows, cron rows, the status line) is chrome,
+    so only rows between the footer and that rule can mark the card as stale.
+    """
     scan_start = max(0, len(lines) - _MAX_SUBAGENT_TAIL_SCAN)
     for idx in range(len(lines) - 1, scan_start - 1, -1):
         match = _SUBAGENT_FOOTER_RE.match(lines[idx])
         if match is None:
             continue
-        if any(_SUBAGENT_POST_OUTPUT_RE.match(row) for row in lines[idx + 1 :]):
-            return None
+        for row in lines[idx + 1 :]:
+            if _MODAL_RULE_RE.match(row):
+                break
+            if _SUBAGENT_POST_OUTPUT_RE.match(row):
+                return None
         return idx, match.group(1), match.group(2)
     return None
 

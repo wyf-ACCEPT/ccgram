@@ -197,6 +197,42 @@ def test_subagent_approval_scrolled_above_new_turn_output_is_ignored() -> None:
     assert parse_antigravity_prompt(capture) is None
 
 
+def test_subagent_approval_above_composer_and_running_subagents_tray() -> None:
+    # Live agy 1.5.19 screen: card above the composer, then a tray of running
+    # subagents ("● Agent(...)" rows) and the HUD status line below it.
+    capture = _capture("subagent-approval-tray")
+
+    status = parse_antigravity_prompt(capture)
+
+    assert status is not None
+    assert status.ui_type == "AntigravitySubagentApproval"
+    assert status.menu is not None and status.menu.non_modal is True
+    assert status.raw_text.startswith("self needs approval for Bash")
+    assert "tabula.py push" in status.raw_text
+    assert "Agent(self:" not in status.raw_text
+    assert "ctrl+k approve" not in status.raw_text
+
+
+def test_subagent_approval_fingerprint_ignores_tray_progress() -> None:
+    first = _capture("subagent-approval-tray")
+    later = first.replace("5m59s", "6m12s").replace("Reading file", "Running command")
+
+    a = parse_antigravity_prompt(first)
+    b = parse_antigravity_prompt(later)
+
+    assert a is not None and b is not None
+    assert a.raw_text == b.raw_text
+
+
+def test_subagent_tray_card_with_output_before_composer_is_ignored() -> None:
+    capture = _capture("subagent-approval-tray")
+    lines = capture.splitlines()
+    footer = next(i for i, row in enumerate(lines) if "ctrl+k approve" in row)
+    lines.insert(footer + 1, "● Ran 1 command")
+
+    assert parse_antigravity_prompt("\n".join(lines)) is None
+
+
 def test_full_approval_modal_takes_precedence_over_subagent_card() -> None:
     combined = _capture("subagent-approval") + "\n" + _capture("command-approval")
     status = parse_antigravity_prompt(combined)
