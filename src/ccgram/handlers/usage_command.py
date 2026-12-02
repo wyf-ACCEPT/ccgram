@@ -1,6 +1,6 @@
-"""``/usage`` — the owner's Claude and Codex plan limits, read from local files.
+"""``/usage`` — the owner's Claude, Codex, and Antigravity plan limits, read from local files.
 
-Neither source needs a credential:
+No source needs a credential:
 
 - Claude: a snapshot of the ``rate_limits`` Claude Code hands its status line,
   written by claude-hud (``display.externalUsageWritePath``) to
@@ -17,6 +17,10 @@ Neither source needs a credential:
 - Codex: the newest ``rate_limits`` record in a Codex rollout transcript
   (``primary`` / ``secondary`` windows with ``used_percent``,
   ``window_minutes`` and ``resets_at`` in epoch seconds).
+- Antigravity: the ``quota`` map piped by ``agy`` to its ``statusLine`` script
+  and saved to ``CCGRAM_ANTIGRAVITY_USAGE_FILE`` (default
+  ``/tmp/agy-hud-last.json`` under ``CCGRAM_ANTIGRAVITY_HUD_DIR``), merged
+  across sessions and restarts into ``~/.ccgram/antigravity-usage-merged.json``.
 
 Owner only: a guest shares the owner's sessions, not the owner's account view.
 """
@@ -27,7 +31,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,6 +54,7 @@ logger = structlog.get_logger()
 _CODEX_FILES_CHECKED = 12
 _CODEX_TAIL_BYTES = 512 * 1024
 _BAR_CELLS = 10
+_EPOCH_YEAR = 1970
 
 
 @dataclass(frozen=True)
@@ -74,6 +79,15 @@ def claude_usage_file() -> Path:
     return Path(raw).expanduser() if raw else config.config_dir / "claude-usage.json"
 
 
+def antigravity_usage_file() -> Path:
+    raw = os.getenv("CCGRAM_ANTIGRAVITY_USAGE_FILE", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    hud_dir = os.getenv("CCGRAM_ANTIGRAVITY_HUD_DIR", "").strip()
+    base = Path(hud_dir).expanduser() if hud_dir else Path("/tmp")
+    return base / "agy-hud-last.json"
+
+
 def _parse_time(value: object) -> datetime | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return datetime.fromtimestamp(value, tz=timezone.utc)
@@ -84,6 +98,14 @@ def _parse_time(value: object) -> datetime | None:
             return None
         return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     return None
+
+
+def _parse_reset_time(value: object) -> datetime | None:
+    """Parse a reset timestamp, ignoring epoch-zero placeholders for unused windows."""
+    parsed = _parse_time(value)
+    if parsed is None or parsed.year <= _EPOCH_YEAR:
+        return None
+    return parsed
 
 
 def _percent(value: object) -> float | None:
@@ -112,6 +134,95 @@ def parse_claude_snapshot(raw: object) -> UsageReport | None:
                 )
             )
     return UsageReport("Claude", as_of, tuple(windows)) if windows else None
+
+
+def _agy_bucket_sort_and_label(key: str) -> tuple[int, int, str, str]:
+    if key.startswith("gemini-"):
+        pool, pool_rank, suffix = "1p", 0, key.removeprefix("gemini-")
+    elif key.startswith("3p-"):
+        pool, pool_rank, suffix = "3p", 1, key.removeprefix("3p-")
+    else:
+        pool, pool_rank, suffix = "", 2, key
+    short = "7d" if suffix == "weekly" else suffix.replace("-", " ")
+    win_rank = {"5h": 0, "7d": 1}.get(short, 9)
+    label = f"{pool} {short}" if pool else short
+    return pool_rank, win_rank, key, label
+
+
+def _parse_stored_windows(
+    stored_windows: list[object], as_of: datetime
+) -> tuple[UsageWindow, ...]:
+    windows: list[UsageWindow] = []
+    for item in stored_windows:
+        if not isinstance(item, dict):
+            continue
+        label = item.get("label")
+        if not isinstance(label, str) or not label:
+            continue
+        windows.append(
+            UsageWindow(
+                label,
+                _percent(item.get("used_percentage")),
+                _parse_reset_time(item.get("resets_at")),
+                _parse_time(item.get("seen_at")) or as_of,
+            )
+        )
+    return tuple(windows)
+
+
+def _parse_agy_bucket(
+    key: object, entry: object, as_of: datetime
+) -> tuple[tuple[int, int, str], UsageWindow] | None:
+    if not isinstance(key, str) or not isinstance(entry, dict):
+        return None
+    if entry.get("disabled") is True:
+        return None
+    rem = _percent(entry.get("remaining_fraction"))
+    used = (
+        min(max((1.0 - rem) * 100.0, 0.0), 100.0)
+        if rem is not None
+        else _percent(entry.get("used_percentage"))
+    )
+    if used is None:
+        return None
+    resets_at = _parse_reset_time(entry.get("reset_time"))
+    reset_in = _percent(entry.get("reset_in_seconds")) if resets_at is None else None
+    if reset_in is not None and reset_in > 0:
+        resets_at = as_of + timedelta(seconds=reset_in)
+    pool_rank, win_rank, raw_key, label = _agy_bucket_sort_and_label(key)
+    window = UsageWindow(
+        label, used, resets_at, _parse_time(entry.get("seen_at")) or as_of
+    )
+    return (pool_rank, win_rank, raw_key), window
+
+
+def parse_antigravity_snapshot(
+    raw: object, *, fallback_as_of: datetime | None = None
+) -> UsageReport | None:
+    """An Antigravity statusLine payload or merged store dict, or None."""
+    if not isinstance(raw, dict):
+        return None
+    as_of = _parse_time(raw.get("updated_at")) or fallback_as_of
+    if as_of is None:
+        return None
+
+    stored_windows = raw.get("windows")
+    if isinstance(stored_windows, list):
+        windows = _parse_stored_windows(stored_windows, as_of)
+        return UsageReport("Antigravity", as_of, windows) if windows else None
+
+    quota = raw.get("quota")
+    if not isinstance(quota, dict) or not quota:
+        return None
+    ranked = [
+        parsed
+        for key, entry in quota.items()
+        if (parsed := _parse_agy_bucket(key, entry, as_of)) is not None
+    ]
+    if not ranked:
+        return None
+    ranked.sort(key=lambda pair: pair[0])
+    return UsageReport("Antigravity", as_of, tuple(w for _, w in ranked))
 
 
 def _window_label(minutes: object) -> str:
@@ -160,6 +271,17 @@ def read_claude_usage(path: Path | None = None) -> UsageReport | None:
     return parse_claude_snapshot(raw)
 
 
+def read_antigravity_usage(path: Path | None = None) -> UsageReport | None:
+    target = path or antigravity_usage_file()
+    try:
+        mtime = target.stat().st_mtime
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    fallback = datetime.fromtimestamp(mtime, tz=timezone.utc)
+    return parse_antigravity_snapshot(raw, fallback_as_of=fallback)
+
+
 # Two readings of one window carry the same reset time; allow for rounding.
 _SAME_WINDOW_SLACK_S = 60
 
@@ -174,6 +296,8 @@ def merge_window(
         return new
     if old.resets_at is not None and old.resets_at <= now:
         return new  # the old window is over; anything current beats it
+    if new.resets_at is None and old.resets_at is None:
+        return new if new.used_percent >= old.used_percent else old
     if new.resets_at is None or old.resets_at is None:
         return old if new.resets_at is None else new
     gap = (new.resets_at - old.resets_at).total_seconds()
@@ -218,6 +342,21 @@ def _snapshot_dict(report: UsageReport) -> dict:
     return out
 
 
+def _antigravity_store_dict(report: UsageReport) -> dict:
+    return {
+        "updated_at": report.as_of.isoformat(),
+        "windows": [
+            {
+                "label": w.label,
+                "used_percentage": w.used_percent,
+                "resets_at": w.resets_at.isoformat() if w.resets_at else None,
+                "seen_at": w.seen_at.isoformat() if w.seen_at else None,
+            }
+            for w in report.windows
+        ],
+    }
+
+
 class ClaudeUsageTracker:
     """Merges the claude-hud snapshots seen over time (see module docs)."""
 
@@ -255,12 +394,62 @@ class ClaudeUsageTracker:
         return self._merged
 
 
+class AntigravityUsageTracker:
+    """Merges Antigravity statusLine quota snapshots seen over time."""
+
+    def __init__(self, source: Path | None = None, store: Path | None = None) -> None:
+        self._source = source
+        self._store = store
+        self._mtime: float | None = None
+        self._merged: UsageReport | None = None
+        self._loaded = False
+
+    def _store_path(self) -> Path:
+        return self._store or config.config_dir / "antigravity-usage-merged.json"
+
+    def observe(self, now: datetime | None = None) -> UsageReport | None:
+        """Fold in the snapshot if it changed since the last look; return the merge."""
+        now = now or datetime.now(timezone.utc)
+        if not self._loaded:
+            self._loaded = True
+            self._merged = read_antigravity_usage(self._store_path())
+        source = self._source or antigravity_usage_file()
+        try:
+            st = source.stat()
+        except OSError:
+            return self._merged
+        if st.st_mtime == self._mtime:
+            return self._merged
+        try:
+            raw = json.loads(source.read_text(encoding="utf-8"))
+        except OSError, ValueError:
+            # Non-atomic writer in hud.py may still be mid-write; retry next tick.
+            return self._merged
+        self._mtime = st.st_mtime
+        fallback = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+        parsed = parse_antigravity_snapshot(raw, fallback_as_of=fallback)
+        merged = merge_reports(self._merged, parsed, now)
+        if merged is not None and merged != self._merged:
+            self._merged = merged
+            try:
+                atomic_write_json(self._store_path(), _antigravity_store_dict(merged))
+            except OSError as e:
+                logger.warning("Could not save merged Antigravity usage", error=str(e))
+        return self._merged
+
+
 claude_usage_tracker = ClaudeUsageTracker()
+antigravity_usage_tracker = AntigravityUsageTracker()
 
 
 def observe_claude_usage() -> None:
     """Periodic hook: keep the merge current between /usage calls."""
     claude_usage_tracker.observe()
+
+
+def observe_antigravity_usage() -> None:
+    """Periodic hook: keep the Antigravity quota merge current between /usage calls."""
+    antigravity_usage_tracker.observe()
 
 
 def _tail_lines(path: Path) -> list[str]:
@@ -367,12 +556,19 @@ def _window_text(window: UsageWindow, now: datetime) -> str:
 def format_usage(
     claude: UsageReport | None,
     codex: UsageReport | None,
+    antigravity: UsageReport | None = None,
     now: datetime | None = None,
     claude_path: Path | None = None,
+    antigravity_path: Path | None = None,
 ) -> str:
     now = now or datetime.now(timezone.utc)
     lines = ["📊 Usage"]
-    for name, report in (("Claude", claude), ("Codex", codex)):
+    sections = (
+        ("Claude", claude),
+        ("Codex", codex),
+        ("Antigravity", antigravity),
+    )
+    for name, report in sections:
         lines.append("")
         if report is None:
             if name == "Claude":
@@ -381,20 +577,25 @@ def format_usage(
                     f"Claude: no snapshot at {path}. claude-hud writes it "
                     "(display.externalUsageWritePath) after a Claude session replies."
                 )
-            else:
+            elif name == "Codex":
                 lines.append("Codex: no rate limits found in recent Codex sessions.")
+            else:
+                agy_path = antigravity_path or antigravity_usage_file()
+                lines.append(
+                    f"Antigravity: no snapshot at {agy_path}. agy statusLine "
+                    "writes it when an Antigravity session renders."
+                )
             continue
         age = _duration((now - report.as_of).total_seconds())
-        # Claude's is a merge: the time is the latest snapshot, and a window
-        # whose kept reading is older says so on its own line.
-        when = "last snapshot" if name == "Claude" else "as of"
+        # Merged sources track the latest snapshot time and annotate older windows.
+        when = "last snapshot" if name in ("Claude", "Antigravity") else "as of"
         lines.append(f"{name} ({when} {_clock(report.as_of, now)}, {age} ago)")
         lines.extend(_window_line(w, now, report.as_of) for w in report.windows)
     return "\n".join(lines)
 
 
 async def usage_command(update: Update, _context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reply with the owner's Claude and Codex plan limits."""
+    """Reply with the owner's Claude, Codex, and Antigravity plan limits."""
     user = update.effective_user
     message = update.message
     if not user or not message:
@@ -402,9 +603,10 @@ async def usage_command(update: Update, _context: ContextTypes.DEFAULT_TYPE) -> 
     if not config.is_user_allowed(user.id):
         return
     # File reads (a walk of the Codex session tree) stay off the event loop.
-    claude, codex = await asyncio.gather(
+    claude, codex, antigravity = await asyncio.gather(
         asyncio.to_thread(claude_usage_tracker.observe),
         asyncio.to_thread(read_codex_usage),
+        asyncio.to_thread(antigravity_usage_tracker.observe),
     )
-    text = format_usage(claude, codex)
+    text = format_usage(claude, codex, antigravity)
     await safe_reply(message, text)
