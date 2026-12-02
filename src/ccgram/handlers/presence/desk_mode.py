@@ -1,4 +1,4 @@
-"""Desk-mode wiring: Telegram activity handler and the periodic tick."""
+"""Desk-mode wiring: Telegram activity handler, Herdr toggle, and periodic tick."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _background: set[asyncio.Task[None]] = set()
+_state_published = False
 
 
 def _spawn_close_out(client: TelegramClient, user_id: int, reason: str) -> None:
@@ -45,6 +46,21 @@ async def telegram_activity_handler(
         return
     if presence.note_telegram_activity(user.id):
         _spawn_close_out(PTBTelegramClient(context.bot), user.id, "telegram")
+
+
+async def poll_presence_control(client: TelegramClient) -> None:
+    """Publish initial state and apply any Herdr top-bar toggle request (~1 s)."""
+    global _state_published
+    if not _state_published:
+        _state_published = True
+        presence.write_presence_state()
+    consumed = presence.consume_presence_request()
+    if consumed is None:
+        return
+    target_mode, changed_users = consumed
+    if target_mode == presence.AWAY:
+        for user_id in changed_users:
+            await digest.close_out(client, user_id, reason="herdr")
 
 
 async def run_desk_mode_tick(client: TelegramClient) -> None:

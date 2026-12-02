@@ -18,7 +18,8 @@ from ...telegram_client import TelegramClient
 from ...utils import log_throttle_sweep
 from ...session_protocol.telegram import TelegramSessionAdapter
 from ..live.live_view import tick_live_views
-from ..presence.desk_mode import run_desk_mode_tick
+from ..presence.desk_mode import poll_presence_control, run_desk_mode_tick
+from ..presence.presence import write_presence_state
 from ..guest.outbox import flush_outboxes
 from ..usage_command import observe_antigravity_usage, observe_claude_usage
 from .delivery_watch import check_delivery_wedges
@@ -56,6 +57,7 @@ async def run_periodic_tasks(
 ) -> None:
     """Run time-gated periodic tasks (topic check, live view)."""
     now = time.monotonic()
+    await poll_presence_control(client)
 
     if now - timers["live_view"] >= config.live_view_interval:
         timers["live_view"] = now
@@ -96,6 +98,7 @@ async def run_periodic_tasks(
                 ),
             )
         log_throttle_sweep()
+        write_presence_state()
         # Last in the block so a raise here cannot skip the peers.
         await check_delivery_wedges(client)
 
