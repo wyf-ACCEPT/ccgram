@@ -1192,3 +1192,53 @@ async def test_non_modal_interactive_banner_skips_escape_dismissal() -> None:
     assert delivered is True
     mock_dismiss.assert_not_awaited()
     mock_send.assert_awaited_once()
+
+
+async def test_antigravity_sticky_altm_submit_routes_plain_text_via_followup() -> None:
+    message = AsyncMock()
+    message.chat.id = -100123
+    message.message_id = 88
+    message.from_user = SimpleNamespace(id=100, first_name="Jason")
+    message.reply_to_message = None
+    client = AsyncMock()
+    agy_provider = SimpleNamespace(capabilities=SimpleNamespace(name="antigravity"))
+
+    with (
+        patch(f"{_TH}.enqueue_status_update", new_callable=AsyncMock),
+        patch(f"{_TH}.cancel_bash_capture"),
+        patch(f"{_TH}.get_interactive_window", return_value=None),
+        patch(f"{_TH}.window_query") as mock_wq,
+        patch(f"{_TH}.get_provider_for_window", return_value=agy_provider),
+        patch(
+            f"{_TH}.send_telegram_followup_to_window",
+            new_callable=AsyncMock,
+            return_value=(True, ""),
+        ) as mock_followup,
+        patch(
+            f"{_TH}.send_telegram_to_window",
+            new_callable=AsyncMock,
+            return_value=(True, ""),
+        ) as mock_send,
+        patch(f"{_TH}.ack_reaction", new_callable=AsyncMock),
+    ):
+        mock_wq.is_altm_submit.return_value = True
+        mock_wq.get_window_provider.return_value = "antigravity"
+
+        assert (
+            await _forward_message(
+                "hc-t8", 100, 42, "插队发一条中文消息", client, message
+            )
+            is True
+        )
+        mock_followup.assert_awaited_once()
+        mock_send.assert_not_awaited()
+
+        # !bash commands still use normal send_telegram_to_window even when altm_submit=True
+        mock_followup.reset_mock()
+        with patch(f"{_TH}._capture_bash_output", new_callable=AsyncMock):
+            assert (
+                await _forward_message("hc-t8", 100, 42, "!pwd", client, message)
+                is True
+            )
+        mock_send.assert_awaited_once()
+        mock_followup.assert_not_awaited()

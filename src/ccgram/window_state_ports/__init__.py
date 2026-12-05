@@ -49,10 +49,13 @@ from .tool_state import (
     get_batch_mode,
     get_tool_call_visibility,
     get_tool_modes,
+    is_altm_submit,
     is_ephemeral_tools,
     is_tool_calls_hidden,
+    set_altm_submit,
     set_batch_mode,
     set_tool_call_visibility,
+    toggle_altm_submit,
 )
 from .worktree_state import (
     WorktreeProjection,
@@ -97,10 +100,13 @@ __all__ = [
     "get_batch_mode",
     "get_tool_call_visibility",
     "get_tool_modes",
+    "is_altm_submit",
     "is_ephemeral_tools",
     "is_tool_calls_hidden",
+    "set_altm_submit",
     "set_batch_mode",
     "set_tool_call_visibility",
+    "toggle_altm_submit",
     # Worktree
     "WorktreeProjection",
     "clear_worktree",

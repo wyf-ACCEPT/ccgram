@@ -74,7 +74,14 @@ from .hc_events import (
     snapshot_events,
     translate_event,
 )
-from .hc_socket import HcRpcError, HcTransport, default_socket_path, request
+from .hc_socket import (
+    HcPasteTransport,
+    HcRpcError,
+    HcTransport,
+    default_socket_path,
+    paste_text,
+    request,
+)
 
 __all__ = [
     "HC_SUPPORTED_GENERATION",
@@ -158,11 +165,13 @@ _RC_TIMEOUT = 124
 _RC_NO_BINARY = 127
 
 # Clearing a leftover draft before a message goes in (see ``_clear_input``).
-# Claude Code draws its input box as a ``❯`` row between two horizontal rules;
-# a rule may carry the session name, so it only has to be mostly rule glyphs.
+# Claude Code draws its input box as a ``❯`` row and Antigravity CLI as a ``>``
+# row between two horizontal rules; a rule may carry the session name, so it
+# only has to be mostly rule glyphs.
 _RULE_GLYPH = "─"
 _RULE_MIN_GLYPHS = 20
 _PROMPT_GLYPH = "❯"
+_PROMPT_GLYPHS = ("❯", ">")
 # One round empties one line of the box and joins it with its neighbour: end of
 # line, kill to start, kill to end (joins the next line), backspace (joins the
 # previous one), forward delete. Each key is a no-op on an empty box, unlike
@@ -194,17 +203,17 @@ def _is_rule(line: str) -> bool:
 
 
 def input_box_rows(screen: str) -> int | None:
-    """Rows of the Claude Code input box on ``screen``, or None when there is none.
+    """Rows of the agent input box on ``screen``, or None when there is none.
 
     The box is the lowest pair of adjacent rules whose first row starts with
-    ``❯``. A permission or question dialog has its own text under the rule, so
-    it does not count as an input box.
+    ``❯`` (Claude Code) or ``>`` (Antigravity CLI). A permission or question
+    dialog has its own text under the rule, so it does not count as an input box.
     """
     lines = screen.splitlines()
     rules = [i for i, line in enumerate(lines) if _is_rule(line)]
     for top, bottom in reversed(list(zip(rules, rules[1:], strict=False))):
         body = lines[top + 1 : bottom]
-        if body and body[0].lstrip().startswith(_PROMPT_GLYPH):
+        if body and body[0].lstrip().startswith(_PROMPT_GLYPHS):
             return len(body)
     return None
 
@@ -484,6 +493,7 @@ class HcManager:
         *,
         socket_path: str | None = None,
         transport: HcTransport | None = None,
+        paste_transport: HcPasteTransport | None = None,
         stream_opener: HcStreamOpener | None = None,
         app_runner: HcAppRunner | None = None,
         app_binary: str = "herdr-app",
@@ -496,6 +506,9 @@ class HcManager:
             socket_path: herdr-core socket; defaults to ``$HC_TERMINAL_SOCKET``
                 or herdr-core's default path.
             transport: ``(method, params, timeout) -> result`` override for tests.
+            paste_transport: ``(address, text, cols, rows, timeout) -> None``
+                override for tests. Defaults to framed ``terminal.attach`` paste
+                when *transport* is not overridden.
             stream_opener: event-stream opener override for tests.
             app_runner: ``herdr-app`` runner override for tests.
             app_binary: the Herdr app's command-line executable.
@@ -507,6 +520,11 @@ class HcManager:
         """
         self._socket_path = socket_path or default_socket_path()
         self._transport: HcTransport = transport or self._socket_transport
+        self._paste_transport: HcPasteTransport | None = (
+            paste_transport
+            if paste_transport is not None
+            else (self._socket_paste if transport is None else None)
+        )
         self._open_stream: HcStreamOpener = stream_opener or self._default_stream
         self._app_run: HcAppRunner = app_runner or self._app_subprocess_run
         self._app_binary = app_binary
@@ -537,6 +555,13 @@ class HcManager:
         self, method: str, params: Mapping[str, object], timeout: float
     ) -> dict:
         return await request(self._socket_path, method, params, timeout)
+
+    async def _socket_paste(
+        self, address: str, text: str, cols: int, rows: int, timeout: float
+    ) -> None:
+        await paste_text(
+            self._socket_path, address, text, cols=cols, rows=rows, timeout=timeout
+        )
 
     async def _default_stream(self) -> AsyncGenerator[dict, None]:
         async for obj in open_event_stream(
@@ -1126,53 +1151,92 @@ class HcManager:
         if address is None:
             return False
         if not literal:
-            keys: list[str] = []
-            for token in text.split():
-                key = translate_key(token)
-                if key is None:
-                    logger.warning("Unknown key name for hc", token=token)
-                    return False
-                keys.append(key)
-            if enter:
-                keys.append("enter")
-            return bool(keys) and await self._keys(address, keys)
+            return await self._send_named_keys(address, text, enter=enter)
         if enter and text:
-            started = time.monotonic()
-            await self._clear_input(window_id, address)
-            cleared = time.monotonic()
-            outcome = "cancelled"
-            try:
-                await self._call(
-                    "terminal.send",
-                    {"terminal": address, "text": text, "force": True},
-                    timeout=_SEND_TIMEOUT,
-                )
-                outcome = "ok"
-            except HcRpcError as exc:
-                outcome = f"error:{exc.kind}"
-                return False
-            finally:
-                # Logged even when the caller's timeout cancels the send mid-way.
-                logger.info(
-                    "hc send timing",
-                    terminal=address,
-                    outcome=outcome,
-                    clear_ms=round((cleared - started) * 1000),
-                    send_ms=round((time.monotonic() - cleared) * 1000),
-                    chars=len(text),
-                )
-            return True
+            return await self._send_literal_with_enter(window_id, address, text)
         if not text:
             return enter and await self._keys(address, ["enter"])
+        return await self._send_literal_without_enter(window_id, address, text)
+
+    async def _send_named_keys(self, address: str, text: str, *, enter: bool) -> bool:
+        keys: list[str] = []
+        for token in text.split():
+            key = translate_key(token)
+            if key is None:
+                logger.warning("Unknown key name for hc", token=token)
+                return False
+            keys.append(key)
+        if enter:
+            keys.append("enter")
+        return bool(keys) and await self._keys(address, keys)
+
+    async def _send_literal_with_enter(
+        self, window_id: str, address: str, text: str
+    ) -> bool:
+        started = time.monotonic()
+        await self._clear_input(window_id, address)
+        cleared = time.monotonic()
+        outcome = "cancelled"
+        try:
+            await self._call(
+                "terminal.send",
+                {"terminal": address, "text": text, "force": True},
+                timeout=_SEND_TIMEOUT,
+            )
+            outcome = "ok"
+        except HcRpcError as exc:
+            outcome = f"error:{exc.kind}"
+            return False
+        finally:
+            # Logged even when the caller's timeout cancels the send mid-way.
+            logger.info(
+                "hc send timing",
+                terminal=address,
+                outcome=outcome,
+                clear_ms=round((cleared - started) * 1000),
+                send_ms=round((time.monotonic() - cleared) * 1000),
+                chars=len(text),
+            )
+        return True
+
+    async def _send_literal_without_enter(
+        self, window_id: str, address: str, text: str
+    ) -> bool:
         typed = _literal_to_keys(text)
-        if typed is None:
+        if typed is not None:
+            return await self._keys(address, typed)
+        if self._paste_transport is None:
             logger.warning(
                 "hc cannot type this text without submitting it",
                 window_id=window_id,
                 length=len(text),
             )
             return False
-        return await self._keys(address, typed)
+        return await self._paste_without_enter(window_id, address, text)
+
+    async def _paste_without_enter(
+        self, window_id: str, address: str, text: str
+    ) -> bool:
+        """Paste arbitrary UTF-8 text into *address* without pressing Enter."""
+        assert self._paste_transport is not None
+        terminal = await self._terminal(window_id)
+        if terminal is None:
+            return False
+        raw_cols, raw_rows = terminal.get("cols"), terminal.get("rows")
+        cols = raw_cols if isinstance(raw_cols, int) and raw_cols > 0 else 200
+        rows = raw_rows if isinstance(raw_rows, int) and raw_rows > 0 else 50
+        await self._clear_input(window_id, address)
+        try:
+            await self._paste_transport(address, text, cols, rows, _SEND_TIMEOUT)
+        except HcRpcError as exc:
+            logger.debug(
+                "hc paste_without_enter failed",
+                terminal=address,
+                kind=exc.kind,
+                error=exc.message,
+            )
+            return False
+        return True
 
     async def send_keys(
         self,

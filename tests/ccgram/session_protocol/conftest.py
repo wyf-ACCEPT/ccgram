@@ -70,6 +70,12 @@ class FakeBackend:
             self.current_prompt = None
         return not self.fail
 
+    async def send_followup(self, target: Target, text: str) -> bool:
+        self.sent.append(("followup", text, False))
+        if self.fail:
+            raise OSError("lost acknowledgement")
+        return True
+
     async def close(self, target: Target) -> bool:
         self.disappear = True
         return True

@@ -89,6 +89,11 @@ def is_tool_calls_hidden(window_id: str) -> bool:
     return _tool_state.is_tool_calls_hidden(window_id)
 
 
+def is_altm_submit(window_id: str) -> bool:
+    """Return whether plain messages for *window_id* default to Alt+M."""
+    return _tool_state.is_altm_submit(window_id)
+
+
 def get_session_id_for_window(window_id: str) -> str | None:
     """Look up session_id for a window from window_states."""
     return window_store.get_session_id_for_window(window_id)

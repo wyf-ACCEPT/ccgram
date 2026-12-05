@@ -241,6 +241,75 @@ class TestForwardCommandResolution:
         reply_text = update.message.reply_text.call_args[0][0]
         assert "Usage: /followup <message>" in reply_text
 
+    @pytest.mark.parametrize("cmd_prefix", ["/m", "/altm"])
+    async def test_antigravity_altm_sends_followup_message(
+        self, cmd_prefix: str
+    ) -> None:
+        self.mock_provider.capabilities.name = "antigravity"
+        update = _make_update(text=f"{cmd_prefix} 先停下\n改用方案B")
+        update.message.message_id = 321
+        await forward_command_handler(update, _make_context())
+
+        self.mock_send_followup_to_window.assert_called_once_with(
+            100,
+            "@1",
+            42,
+            "先停下\n改用方案B",
+            -100999,
+            adapter=self.mock_adapter,
+            action_id="telegram-message:-100999:321",
+        )
+        self.mock_send_to_window.assert_not_called()
+        reply_text = update.message.reply_text.call_args[0][0]
+        assert reply_text == "⏭️ [project] Sent via Alt+M."
+
+    async def test_antigravity_altm_bare_and_flags_toggle_default_mode(self) -> None:
+        from ccgram.handlers.commands.forward import handle_altm_toggle_callback
+
+        self.mock_provider.capabilities.name = "antigravity"
+        self.mock_wq.is_altm_submit.return_value = False
+        with (
+            patch(f"{_FW}.set_altm_submit") as mock_set,
+            patch(f"{_FW}.toggle_altm_submit", return_value=True) as mock_toggle,
+            patch(f"{_FW}.user_owns_window", return_value=True),
+            patch(f"{_FW}.interactive_edit", new_callable=AsyncMock) as mock_edit,
+        ):
+            # Bare /altm shows status card with toggle button
+            bare = _make_update(text="/altm")
+            await forward_command_handler(bare, _make_context())
+            self.mock_send_followup_to_window.assert_not_called()
+            card_text = bare.message.reply_text.call_args[0][0]
+            markup = bare.message.reply_text.call_args[1]["reply_markup"]
+            assert "Antigravity Submit Mode" in card_text
+            cb_data = markup.inline_keyboard[0][0].callback_data
+
+            # /altm --on sets True
+            on_upd = _make_update(text="/altm --on")
+            self.mock_wq.is_altm_submit.return_value = True
+            await forward_command_handler(on_upd, _make_context())
+            mock_set.assert_called_once_with("@1", True)
+
+            # Inline button callback toggles mode and edits card
+            cb_update = MagicMock()
+            cb_update.effective_user = MagicMock(id=100)
+            cb_query = AsyncMock()
+            cb_query.data = cb_data
+            cb_query.message = None
+            cb_update.callback_query = cb_query
+            await handle_altm_toggle_callback(cb_update, _make_context())
+            mock_toggle.assert_called_once_with("@1")
+            mock_edit.assert_awaited_once()
+
+    async def test_m_command_on_claude_still_forwards_normally(self) -> None:
+        self.mock_provider.capabilities.name = "claude"
+        update = _make_update(text="/m custom arg")
+        await forward_command_handler(update, _make_context())
+
+        self.mock_send_to_window.assert_called_once_with(
+            100, "@1", 42, "/m custom arg", -100999, adapter=self.mock_adapter
+        )
+        self.mock_send_followup_to_window.assert_not_called()
+
     async def test_pi_new_forwarded_as_session_reset(self) -> None:
         self.mock_provider.capabilities.name = "pi"
         update = _make_update(text="/new")

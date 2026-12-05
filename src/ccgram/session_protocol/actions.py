@@ -428,11 +428,15 @@ class ActionExecutor:
                 "unsupported_action",
                 "Session does not support this action",
             )
-        if internal and action.kind == "message.followup" and target.provider != "pi":
+        if (
+            internal
+            and action.kind == "message.followup"
+            and target.provider not in {"pi", "antigravity"}
+        ):
             raise ProtocolError(
                 422,
                 "unsupported_action",
-                "Follow-up input is supported for Pi sessions",
+                "Follow-up input is supported for Pi and Antigravity sessions",
             )
 
     def _validate_message_request(self, session_id: str, action: Action) -> None:
@@ -450,7 +454,7 @@ class ActionExecutor:
     async def _record_delivery(
         self, session_id: str, target: Target, action: Action, sent_at: float
     ) -> None:
-        if action.kind == "message.send":
+        if action.kind in {"message.send", "message.followup"}:
             text = self.service.uploads.message_text(
                 action.data["text"], action.data.get("files", [])
             )
