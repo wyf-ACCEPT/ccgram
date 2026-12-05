@@ -264,6 +264,7 @@ class TestBuiltins:
             "close",
             "mode",
             "think",
+            "altm",
             "yolo",
             "esc",
             "enter",
@@ -274,6 +275,15 @@ class TestBuiltins:
             "down",
         }
         assert expected.issubset(BUILTIN_ACTIONS.keys())
+
+    def test_altm_is_meta_m_in_antigravity_layout(self) -> None:
+        altm = BUILTIN_ACTIONS["altm"]
+        assert altm.action_type == "key"
+        assert altm.payload == "M-m"
+        antigravity_names = [
+            name for row in DEFAULT_LAYOUTS["antigravity"].buttons for name in row
+        ]
+        assert "altm" in antigravity_names
 
     def test_send_builtin_removed(self) -> None:
         assert "send" not in BUILTIN_ACTIONS

@@ -204,3 +204,89 @@ def test_invalid_actions_are_rejected_at_boundary(change):
     }
     with pytest.raises(ProtocolError):
         parse_action(body)
+
+
+async def test_antigravity_followup_records_delivery_and_rejects_unsupported_provider(
+    service, backend
+):
+    from ccgram.session_protocol.telegram import adapter_for
+
+    adapter = adapter_for({"session_service": service})
+    # Claude rejects followup
+    ok_claude, err_claude = await adapter.send_followup(
+        backend.target.id, "steer now", action_id="telegram-message:501"
+    )
+    assert ok_claude is False
+    assert "Antigravity" in err_claude
+    assert backend.sent == []
+
+    # Antigravity accepts followup and records delivery for echo suppression
+    backend.target = replace(
+        backend.target,
+        provider="antigravity",
+        foreground_argv=("agy",),
+        conversation_id="agy-conv-1",
+    )
+    ok_agy, _ = await adapter.send_followup(
+        backend.target.id, "中文插话", action_id="telegram-message:502"
+    )
+    assert ok_agy is True
+    assert backend.sent == [("followup", "中文插话", False)]
+    session = (await service.list_sessions())[0]
+    matched_id, matched = service.store.match_delivery(
+        session.id, "agy-conv-1", "msg-1", "中文插话", time.time() + 1.0
+    )
+    assert matched is True
+    assert matched_id is not None
+
+
+async def test_multiplexer_backend_send_followup_uses_alt_m_for_antigravity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from unittest.mock import AsyncMock, MagicMock
+    from ccgram.session_protocol import backend as backend_mod
+    from ccgram.session_protocol.backend import MultiplexerSessionBackend
+
+    from ccgram.multiplexer.base import ForegroundInfo
+
+    monkeypatch.setattr(backend_mod.asyncio, "sleep", AsyncMock())
+    mux = MagicMock()
+    mux.send = AsyncMock(return_value=True)
+    mux.foreground = AsyncMock(
+        return_value=ForegroundInfo(pid=999, pgid=0, argv=["agy"], cwd="/workspace")
+    )
+    mux_backend = MultiplexerSessionBackend(multiplexer=mux, command_dir="")
+
+    fake_target = backend_mod.Target(
+        "hc-t8",
+        "Sessions",
+        "/workspace",
+        "antigravity",
+        "conv-1",
+        None,
+        None,
+        "agy",
+        56,
+        213,
+        999,
+        "normal",
+        backend_mod.Status("working", "", "native", "2026-12-05T10:00:00Z"),
+        host="mac",
+        foreground_argv=("agy",),
+    )
+    agy_target = replace(fake_target)
+    assert await mux_backend.send_followup(agy_target, "先停下改方案B") is True
+    assert mux.send.await_args_list[0].args == ("hc-t8", "先停下改方案B")
+    assert mux.send.await_args_list[0].kwargs["enter"] is False
+    assert mux.send.await_args_list[0].kwargs["literal"] is True
+    assert mux.send.await_args_list[1].args == ("hc-t8", "M-m")
+    assert mux.send.await_args_list[1].kwargs["enter"] is False
+    assert mux.send.await_args_list[1].kwargs["literal"] is False
+
+    pi_target = replace(fake_target, provider="pi", foreground_argv=("pi",))
+    mux.foreground = AsyncMock(
+        return_value=ForegroundInfo(pid=999, pgid=0, argv=["pi"], cwd="/workspace")
+    )
+    mux.send.reset_mock()
+    assert await mux_backend.send_followup(pi_target, "run pytest") is True
+    assert mux.send.await_args_list[1].args == ("hc-t8", "M-Enter")

@@ -801,6 +801,141 @@ async def test_literal_without_enter_refuses_untypeable_text() -> None:
     assert fake.calls == []
 
 
+async def test_send_clears_antigravity_prompt_box_before_sending() -> None:
+    agy_screen = {
+        "complete": True,
+        "how": "screen",
+        "text": "\n".join(
+            ["  Done.", _RULE, "> leftover draft", _RULE, "[Gemini 4] Sessions"]
+        ),
+    }
+    fake = (
+        FakeHc()
+        .on("terminal.read", agy_screen)
+        .on("terminal.keys", {"turn": 4})
+        .on("terminal.send", {"started": True, "status": "idle", "turn": 4})
+    )
+    assert await _manager(fake).send("hc-t5", "new prompt") is True
+    assert fake.calls_to("terminal.keys") == [
+        {"terminal": "t5", "keys": _clear_round() * 2}
+    ]
+
+
+async def test_literal_without_enter_pastes_unicode_via_paste_transport() -> None:
+    pasted: list[tuple[str, str, int, int, float]] = []
+
+    async def fake_paste(
+        address: str, text: str, cols: int, rows: int, timeout: float
+    ) -> None:
+        pasted.append((address, text, cols, rows, timeout))
+
+    agy_screen = {
+        "complete": True,
+        "how": "screen",
+        "text": "\n".join([_RULE, ">", _RULE]),
+    }
+    fake = (
+        _listing_fake().on("terminal.read", agy_screen).on("terminal.keys", {"turn": 4})
+    )
+    manager = HcManager(
+        socket_path="/tmp/hc-test.sock",
+        transport=fake,
+        paste_transport=fake_paste,
+        app_runner=FakeApp(),
+        own_terminal_id="",
+        claude_sessions_dir=_NO_SESSIONS,
+    )
+    assert await manager.send("hc-t5", "中文插话?!\n第二行", enter=False) is True
+    assert len(pasted) == 1
+    addr, text, cols, rows, timeout = pasted[0]
+    assert addr == "t5"
+    assert text == "中文插话?!\n第二行"
+    assert cols > 0 and rows > 0
+    assert timeout >= 10
+    assert fake.calls_to("terminal.keys") == [
+        {"terminal": "t5", "keys": _clear_round() * 2}
+    ]
+    assert fake.calls_to("terminal.send") == []
+
+
+async def test_paste_text_framed_handshake_uses_automatic_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import struct as _struct
+    from ccgram.multiplexer import hc_socket
+
+    hdr = _struct.Struct("<IBI")
+    written = bytearray()
+    reader = asyncio.StreamReader()
+
+    class _FakeWriter:
+        def write(self, data: bytes) -> None:
+            written.extend(data)
+            # First write is newline-delimited hello(framed=True)
+            if written.endswith(b"\n") and b'"hello"' in data:
+                req = json.loads(data.decode("utf-8"))
+                reply = (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req["id"],
+                            "result": {"framed": True},
+                        }
+                    ).encode("utf-8")
+                    + b"\n"
+                )
+                reader.feed_data(reply)
+                return
+            # Framed terminal.attach request on channel 0
+            if data[:5] == hdr.pack(0, 0, len(data) - hdr.size)[:5]:
+                _ch, _kind, length = hdr.unpack(data[: hdr.size])
+                payload = json.loads(data[hdr.size : hdr.size + length])
+                if payload.get("method") == "terminal.attach":
+                    attach_reply = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": payload["id"],
+                            "result": {
+                                "channel": 7,
+                                "automatic_input": True,
+                                "resize_notifications": False,
+                                "terminal": {"address": "t5"},
+                            },
+                        }
+                    ).encode("utf-8")
+                    reader.feed_data(hdr.pack(0, 0, len(attach_reply)) + attach_reply)
+                    # Echo server CLOSE ack once client closes stream 7
+                    reader.feed_data(hdr.pack(7, 2, 0))
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+        async def wait_closed(self) -> None:
+            return None
+
+    async def fake_open(path: str, limit: int = 0):
+        assert limit >= 0
+        assert path == "/tmp/hc-framed.sock"
+        return reader, _FakeWriter()
+
+    monkeypatch.setattr(asyncio, "open_unix_connection", fake_open)
+    await hc_socket.paste_text(
+        "/tmp/hc-framed.sock",
+        "t5",
+        "中文\x1b[201~安全?!",
+        cols=213,
+        rows=56,
+    )
+    expected_paste = "\x1b[200~中文安全?!\x1b[201~".encode("utf-8")
+    expected_frame = hdr.pack(7, 6, len(expected_paste)) + expected_paste
+    expected_close = hdr.pack(7, 2, 0)
+    assert expected_frame in written
+    assert written.endswith(expected_close)
+
+
 async def test_empty_literal_with_enter_presses_enter() -> None:
     fake = FakeHc().on("terminal.keys", {"turn": 0})
     assert await _manager(fake).send("hc-t5", "", enter=True) is True
@@ -1176,9 +1311,7 @@ async def test_shared_tab_names_add_the_space() -> None:
 
 async def test_window_carries_its_space_for_topic_routing() -> None:
     manager = _manager(_listing_fake())
-    window = manager._to_window(
-        {"address": "t3", "labels": {"where": "Acme / cua"}}
-    )
+    window = manager._to_window({"address": "t3", "labels": {"where": "Acme / cua"}})
     assert window.workspace == "Acme"
     assert manager._to_window({"address": "t4", "labels": {}}).workspace == ""
 

@@ -37,6 +37,7 @@ _MAX_CWD_SCAN_LINES = 30
 _ANTIGRAVITY_BUILTINS: dict[str, str] = {
     "/about": "Show version info",
     "/agents": "Manage agent configurations",
+    "/altm": "Submit via Alt+M or toggle topic default",
     "/auth": "Manage authentication",
     "/bug": "Submit a bug report",
     "/chat": "Save, resume, list, or delete named sessions",

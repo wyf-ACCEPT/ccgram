@@ -23,21 +23,30 @@ import contextlib
 import itertools
 import json
 import os
+import struct
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
 __all__ = [
     "DEFAULT_SOCKET_RELATIVE",
     "MAX_FRAME_BYTES",
+    "HcPasteTransport",
     "HcRpcError",
     "HcTransport",
     "default_socket_path",
     "encode_request",
+    "paste_text",
     "request",
 ]
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
 _CLOSE_TIMEOUT_SECONDS = 0.5
+_FRAME_HEADER = struct.Struct("<IBI")
+_FRAME_DATA = 0
+_FRAME_CLOSE = 2
+_FRAME_AUTOMATIC_INPUT = 6
+_BRACKETED_PASTE_START = "\x1b[200~"
+_BRACKETED_PASTE_END = "\x1b[201~"
 
 # herdr-core's default socket, relative to the home directory. Every Herdr
 # terminal also exports the live path as ``HC_TERMINAL_SOCKET``.
@@ -46,6 +55,8 @@ DEFAULT_SOCKET_RELATIVE = ".local/state/herdr-core/default/default.sock"
 # Transport contract: ``(method, params, timeout) -> result``. Raises
 # ``HcRpcError`` on any failure. Injectable so unit tests need no socket.
 HcTransport = Callable[[str, Mapping[str, object], float], Awaitable[dict]]
+# Framed paste contract: ``(address, text, cols, rows, timeout) -> None``.
+HcPasteTransport = Callable[[str, str, int, int, float], Awaitable[None]]
 
 _request_ids = itertools.count(1)
 
@@ -148,6 +159,139 @@ async def request(
     except (OSError, asyncio.IncompleteReadError) as exc:
         raise HcRpcError(
             f"hc socket transport failed: {exc}", kind="transport"
+        ) from exc
+    finally:
+        if writer is not None:
+            await _close_writer(writer)
+
+
+def _encode_frame(channel: int, kind: int, payload: bytes = b"") -> bytes:
+    if len(payload) > MAX_FRAME_BYTES:
+        raise HcRpcError("hc frame exceeds the maximum frame size", kind="protocol")
+    return _FRAME_HEADER.pack(channel, kind, len(payload)) + payload
+
+
+async def _read_frame(reader: asyncio.StreamReader) -> tuple[int, int, bytes]:
+    header = await reader.readexactly(_FRAME_HEADER.size)
+    channel, kind, length = _FRAME_HEADER.unpack(header)
+    if length > MAX_FRAME_BYTES:
+        raise HcRpcError("hc frame exceeded the maximum frame size", kind="protocol")
+    payload = await reader.readexactly(length) if length else b""
+    return channel, kind, payload
+
+
+def _bracketed_paste_bytes(text: str) -> bytes:
+    """Wrap *text* in bracketed-paste markers, stripping embedded paste delimiters."""
+    sanitized = text.replace(_BRACKETED_PASTE_START, "").replace(
+        _BRACKETED_PASTE_END, ""
+    )
+    return f"{_BRACKETED_PASTE_START}{sanitized}{_BRACKETED_PASTE_END}".encode("utf-8")
+
+
+async def _await_framed_handshake(reader: asyncio.StreamReader, hello_id: int) -> None:
+    while True:
+        raw = await reader.readline()
+        if not raw:
+            raise HcRpcError(
+                "hc socket closed during framed handshake", kind="transport"
+            )
+        envelope = _decode(raw)
+        if envelope is None or envelope.get("id") != hello_id:
+            continue
+        _result_of(envelope)
+        return
+
+
+async def _await_framed_attach(
+    reader: asyncio.StreamReader, attach_id: int
+) -> tuple[int, int]:
+    while True:
+        ch, kind, payload = await _read_frame(reader)
+        if ch != 0 or kind != _FRAME_DATA:
+            continue
+        envelope = _decode(payload)
+        if envelope is None or envelope.get("id") != attach_id:
+            continue
+        attach_result = _result_of(envelope)
+        stream_channel = attach_result.get("channel")
+        if not isinstance(stream_channel, int) or stream_channel <= 0:
+            raise HcRpcError(
+                "hc terminal.attach returned an invalid channel", kind="protocol"
+            )
+        frame_kind = (
+            _FRAME_AUTOMATIC_INPUT
+            if attach_result.get("automatic_input")
+            else _FRAME_DATA
+        )
+        return stream_channel, frame_kind
+
+
+async def _await_stream_close(
+    reader: asyncio.StreamReader, stream_channel: int
+) -> None:
+    while True:
+        ch, kind, _ = await _read_frame(reader)
+        if ch == stream_channel and kind == _FRAME_CLOSE:
+            return
+
+
+async def paste_text(
+    socket_path: str,
+    address: str,
+    text: str,
+    *,
+    cols: int,
+    rows: int,
+    timeout: float = 8.0,
+) -> None:
+    """Paste *text* into *address* without pressing Enter via framed ``terminal.attach``.
+
+    Uses ``AUTOMATIC_INPUT`` (kind 6) when supported by herdr-core so the pasted
+    bytes do not register as an unsent human draft that blocks subsequent
+    ``terminal.send`` calls, and sets ``resumed=True`` with the terminal's own
+    dimensions so attached GUI viewers are never resized.
+    """
+    hello_id = next(_request_ids)
+    attach_id = next(_request_ids)
+    hello_line = encode_request(hello_id, "hello", {"framed": True})
+    attach_payload = encode_request(
+        attach_id,
+        "terminal.attach",
+        {
+            "terminal": address,
+            "cols": max(1, cols),
+            "rows": max(1, rows),
+            "history": 0,
+            "resumed": True,
+        },
+    ).rstrip(b"\n")
+    writer: asyncio.StreamWriter | None = None
+    try:
+        async with asyncio.timeout(timeout):
+            reader, writer = await asyncio.open_unix_connection(
+                socket_path, limit=MAX_FRAME_BYTES
+            )
+            writer.write(hello_line)
+            await writer.drain()
+            await _await_framed_handshake(reader, hello_id)
+
+            writer.write(_encode_frame(0, _FRAME_DATA, attach_payload))
+            await writer.drain()
+            stream_channel, frame_kind = await _await_framed_attach(reader, attach_id)
+
+            writer.write(
+                _encode_frame(stream_channel, frame_kind, _bracketed_paste_bytes(text))
+            )
+            writer.write(_encode_frame(stream_channel, _FRAME_CLOSE))
+            await writer.drain()
+            await _await_stream_close(reader, stream_channel)
+    except HcRpcError:
+        raise
+    except TimeoutError as exc:
+        raise HcRpcError("hc paste_text timed out", kind="timeout") from exc
+    except (OSError, asyncio.IncompleteReadError, ValueError) as exc:
+        raise HcRpcError(
+            f"hc paste_text transport failed: {exc}", kind="transport"
         ) from exc
     finally:
         if writer is not None:

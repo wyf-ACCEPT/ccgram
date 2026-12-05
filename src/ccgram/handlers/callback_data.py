@@ -150,5 +150,8 @@ CB_SEND_CANCEL = "sf:x"  # cancel /send browser
 CB_AGENT_SET = "ag:set:"  # ag:set:<window_id>:<provider_or_auto>
 CB_AGENT_CANCEL = "ag:x:"  # ag:x:<window_id>
 
+# /altm toggle \u2014 Antigravity topic default submit mode (Enter vs Alt+M)
+CB_ALTM_TOGGLE = "altm:tg:"  # altm:tg:<window_id>
+
 # Idle status sentinel (shared between status_polling and message_queue)
 IDLE_STATUS_TEXT = "\u2713 Ready"

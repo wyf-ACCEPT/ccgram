@@ -22,7 +22,7 @@ import contextlib
 from typing import TYPE_CHECKING
 
 import structlog
-from telegram import Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction
 from telegram.error import TelegramError
 
@@ -31,19 +31,28 @@ from ...providers import (
     get_provider_for_window,
 )
 from ... import window_query
+from ...window_state_ports import set_altm_submit, toggle_altm_submit
 from ...telegram_client import PTBTelegramClient
 from ...window_state_store import window_store
 from ...thread_router import thread_router
 from ...multiplexer import multiplexer as tmux_manager
 from ...session_protocol.telegram import adapter_for
+from ..callback_data import CB_ALTM_TOGGLE
+from ..callback_helpers import (
+    callback_user_id,
+    get_thread_id as _get_thread_id,
+    user_owns_window,
+)
+from ..callback_registry import register
+from ..callback_tokens import compact_callback_data, resolve_callback_data
+from ..guest.framing import frame_for_agent
 from ..telegram_origin import (
     send_telegram_followup_to_window,
     send_telegram_to_window,
 )
-from ..callback_helpers import get_thread_id as _get_thread_id
 from ..command_history import record_command
 from ..messaging_pipeline.message_queue import enqueue_status_update
-from ..messaging_pipeline.message_sender import safe_reply
+from ..messaging_pipeline.message_sender import interactive_edit, safe_reply
 from ..polling.polling_state import lifecycle_strategy, reset_window_polling_state
 from .failure_probe import (
     _capture_command_probe_context,
@@ -68,6 +77,8 @@ _NAV_KEYS = ("up", "down", "enter", "esc")
 _PI_CLEAR_ALIAS_COMMAND = "clear"
 _PI_FOLLOWUP_COMMAND = "followup"
 _PI_NEW_COMMAND = "new"
+_ANTIGRAVITY_ALTM_COMMANDS = frozenset({"altm", "m"})
+_ALTM_MODE_FLAGS = frozenset({"--on", "--off", "--toggle"})
 
 
 def _picker_hint(provider_name: str) -> str:
@@ -173,6 +184,200 @@ async def _handle_pi_followup_command(
     if thread_id is not None:
         record_command(user_id, thread_id, cc_slash)
     await safe_reply(message, f"⏭️ [{display}] Follow-up queued.")
+
+
+def _build_altm_status_card(
+    window_id: str, display: str, *, enabled: bool
+) -> tuple[str, InlineKeyboardMarkup]:
+    """Render status text and toggle button for Antigravity Alt+M mode."""
+    mode_label = (
+        "⏭ *Alt+M* (`prompt.submit_alternate`)"
+        if enabled
+        else "⏎ *Enter* (standard submit)"
+    )
+    button_label = (
+        "🔀 Switch default to Enter" if enabled else "🔀 Switch default to Alt+M"
+    )
+    text = (
+        f"✨ *[{display}] Antigravity Submit Mode*\n"
+        f"Plain messages default: {mode_label}\n\n"
+        "• One-shot Alt+M: `/m <message>` or `/altm <message>` (supports reply quotes)\n"
+        "• Toggle topic default: tap below or use `/altm --on` / `/altm --off`"
+    )
+    keyboard = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    button_label,
+                    callback_data=compact_callback_data(
+                        CB_ALTM_TOGGLE, f"{CB_ALTM_TOGGLE}{window_id}", window_id
+                    ),
+                )
+            ]
+        ]
+    )
+    return text, keyboard
+
+
+async def _handle_antigravity_altm_command(
+    message: Message,
+    user_id: int,
+    window_id: str,
+    display: str,
+    cc_name: str,
+    args: str,
+    cc_slash: str,
+    thread_id: int | None,
+    *,
+    adapter,
+) -> None:
+    """Submit an Antigravity message via Alt+M or toggle topic default submit mode."""
+    normalized_flag = args.strip().lower()
+    is_flag = cc_name.lower() == "altm" and normalized_flag in _ALTM_MODE_FLAGS
+    if not args or is_flag:
+        if normalized_flag == "--on":
+            set_altm_submit(window_id, True)
+        elif normalized_flag == "--off":
+            set_altm_submit(window_id, False)
+        elif normalized_flag == "--toggle":
+            toggle_altm_submit(window_id)
+        enabled = window_query.is_altm_submit(window_id) is True
+        card_text, keyboard = _build_altm_status_card(
+            window_id, display, enabled=enabled
+        )
+        await safe_reply(message, card_text, reply_markup=keyboard)
+        return
+
+    # Lazy: handlers.text.__init__ imports handlers.commands, forming a cycle at load time.
+    from ..text.reply_quote import compose_with_quote
+
+    sender = message.from_user
+    first_name = (
+        sender.first_name
+        if sender is not None and isinstance(getattr(sender, "first_name", None), str)
+        else None
+    )
+    outgoing = frame_for_agent(
+        compose_with_quote(args, message),
+        chat_id=message.chat.id,
+        user_id=user_id,
+        first_name=first_name,
+        is_guest=False,
+    )
+    logger.info(
+        "Forwarding Antigravity Alt+M message to window %s (user=%d)",
+        display,
+        user_id,
+    )
+    await _send_typing(message, thread_id)
+    if thread_id is not None:
+        await enqueue_status_update(
+            PTBTelegramClient(message.get_bot()),
+            user_id,
+            window_id,
+            None,
+            thread_id=thread_id,
+        )
+    action_id = (
+        f"telegram-message:{message.chat.id}:{message.message_id}"
+        if isinstance(getattr(message, "message_id", None), int)
+        else None
+    )
+    success, error_msg = await send_telegram_followup_to_window(
+        user_id,
+        window_id,
+        thread_id,
+        outgoing,
+        message.chat.id,
+        adapter=adapter,
+        action_id=action_id,
+    )
+    if not success:
+        await safe_reply(message, f"❌ {error_msg}")
+        return
+    if thread_id is not None:
+        record_command(user_id, thread_id, cc_slash)
+    await safe_reply(message, f"⏭️ [{display}] Sent via Alt+M.")
+
+
+@register(CB_ALTM_TOGGLE)
+async def handle_altm_toggle_callback(
+    update: Update, _context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Toggle per-window Antigravity Alt+M default submit mode from inline button."""
+    query = update.callback_query
+    if query is None or not query.data:
+        return
+    user_id = callback_user_id(update)
+    if user_id is None:
+        return
+    chat_id = query.message.chat.id if isinstance(query.message, Message) else None
+    data = resolve_callback_data(
+        query.data, user_id, lambda uid, wid: user_owns_window(uid, wid, chat_id)
+    )
+    if data is None or not data.startswith(CB_ALTM_TOGGLE):
+        await query.answer("Button expired. Run /altm again.", show_alert=True)
+        return
+    window_id = data[len(CB_ALTM_TOGGLE) :]
+    if not user_owns_window(user_id, window_id, chat_id):
+        await query.answer("Not your session", show_alert=True)
+        return
+    provider = get_provider_for_window(
+        window_id, provider_name=window_query.get_window_provider(window_id)
+    )
+    if provider.capabilities.name != "antigravity":
+        await query.answer("Only supported for Antigravity sessions", show_alert=True)
+        return
+    enabled = toggle_altm_submit(window_id)
+    display = thread_router.get_display_name(window_id)
+    card_text, keyboard = _build_altm_status_card(window_id, display, enabled=enabled)
+    await query.answer(
+        "⏭ Default set to Alt+M" if enabled else "⏎ Default set to Enter"
+    )
+    await interactive_edit(query, card_text, reply_markup=keyboard)
+
+
+async def _maybe_handle_special_provider_command(
+    provider_name: str,
+    message: Message,
+    user_id: int,
+    window_id: str,
+    display: str,
+    cc_name: str,
+    args: str,
+    cc_slash: str,
+    thread_id: int | None,
+    *,
+    adapter,
+) -> bool:
+    """Dispatch provider-specific pseudo-commands handled by ccgram; True if handled."""
+    lowered = cc_name.lower()
+    if provider_name == "pi" and lowered == _PI_FOLLOWUP_COMMAND:
+        await _handle_pi_followup_command(
+            message,
+            user_id,
+            window_id,
+            display,
+            args,
+            cc_slash,
+            thread_id,
+            adapter=adapter,
+        )
+        return True
+    if provider_name == "antigravity" and lowered in _ANTIGRAVITY_ALTM_COMMANDS:
+        await _handle_antigravity_altm_command(
+            message,
+            user_id,
+            window_id,
+            display,
+            cc_name,
+            args,
+            cc_slash,
+            thread_id,
+            adapter=adapter,
+        )
+        return True
+    return False
 
 
 async def _handle_session_reset_command(
@@ -355,17 +560,18 @@ async def forward_command_handler(
     cc_slash = f"/{cc_name} {args}".rstrip() if args else f"/{cc_name}"
     status_like = cc_name.lower() in {"status", "stats"}
 
-    if provider_name == "pi" and cc_name.lower() == _PI_FOLLOWUP_COMMAND:
-        await _handle_pi_followup_command(
-            update.message,
-            user.id,
-            window_id,
-            display,
-            args,
-            cc_slash,
-            thread_id,
-            adapter=adapter_for(context.bot_data),
-        )
+    if await _maybe_handle_special_provider_command(
+        provider_name,
+        update.message,
+        user.id,
+        window_id,
+        display,
+        cc_name,
+        args,
+        cc_slash,
+        thread_id,
+        adapter=adapter_for(context.bot_data),
+    ):
         return
 
     logger.info(

@@ -66,6 +66,7 @@ from ..guest.inbound import handle_guest_text
 from .reply_quote import compose_with_quote
 from ..telegram_origin import (
     agent_origin_returned_to_shell,
+    send_telegram_followup_to_window,
     send_telegram_to_window,
 )
 from ...topic_state_registry import topic_state
@@ -851,15 +852,34 @@ async def _forward_message(
             first_name=sender.first_name if sender else None,
             is_guest=is_guest,
         )
-    success, err_message = await send_telegram_to_window(
-        user_id,
-        window_id,
-        thread_id,
-        outgoing,
-        message.chat.id,
-        adapter=telegram_adapter,
-        action_id=action_id,
+    use_altm = (
+        not text.startswith("!")
+        and window_query.is_altm_submit(window_id) is True
+        and get_provider_for_window(
+            window_id, provider_name=window_query.get_window_provider(window_id)
+        ).capabilities.name
+        == "antigravity"
     )
+    if use_altm:
+        success, err_message = await send_telegram_followup_to_window(
+            user_id,
+            window_id,
+            thread_id,
+            outgoing,
+            message.chat.id,
+            adapter=telegram_adapter,
+            action_id=action_id,
+        )
+    else:
+        success, err_message = await send_telegram_to_window(
+            user_id,
+            window_id,
+            thread_id,
+            outgoing,
+            message.chat.id,
+            adapter=telegram_adapter,
+            action_id=action_id,
+        )
     if not success:
         await safe_reply(message, f"\u274c {err_message}")
         return False

@@ -110,6 +110,21 @@ def cycle_tool_call_visibility(window_id: str) -> str:
     return window_store.cycle_tool_call_visibility(window_id)
 
 
+def is_altm_submit(window_id: str) -> bool:
+    """Return whether plain messages for *window_id* default to Alt+M."""
+    return window_store.is_altm_submit(window_id)
+
+
+def set_altm_submit(window_id: str, enabled: bool) -> None:
+    """Set per-window Alt+M default submit mode."""
+    window_store.set_altm_submit(window_id, enabled)
+
+
+def toggle_altm_submit(window_id: str) -> bool:
+    """Toggle per-window Alt+M default submit mode and return the new state."""
+    return window_store.toggle_altm_submit(window_id)
+
+
 __all__ = [
     "ToolModeProjection",
     "cycle_batch_mode",
@@ -117,8 +132,11 @@ __all__ = [
     "get_batch_mode",
     "get_tool_call_visibility",
     "get_tool_modes",
+    "is_altm_submit",
     "is_ephemeral_tools",
     "is_tool_calls_hidden",
+    "set_altm_submit",
     "set_batch_mode",
     "set_tool_call_visibility",
+    "toggle_altm_submit",
 ]

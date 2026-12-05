@@ -170,6 +170,9 @@ BUILTIN_ACTIONS: dict[str, ToolbarAction] = {
         # Claude Code uses Meta+T (Alt+T) to toggle extended thinking.
         # Thinking has no persistent chrome indicator, so no read_state.
         _b("think", "\U0001f4ad", "Think", "key", "M-t"),
+        # Antigravity CLI uses Alt+M (prompt.submit_alternate) to submit in
+        # the alternate queue/immediate mode.
+        _b("altm", "\u23ed", "Alt+M", "key", "M-m"),
         _b("yolo", "\U0001f1fe", "YOLO", "key", "C-y", read_state=True),
         # Plain key sends.
         _b("esc", "\u238b", "Esc", "key", "Escape"),
@@ -196,7 +199,7 @@ DEFAULT_LAYOUTS: dict[str, ToolbarLayout] = {
         style="emoji_text",
         buttons=(
             ("screen", "ctrlc", "live"),
-            ("esc", "tab", "model"),
+            ("esc", "tab", "altm", "model"),
             ("up", "enter", "down"),
             ("last", "getfile", "close"),
         ),

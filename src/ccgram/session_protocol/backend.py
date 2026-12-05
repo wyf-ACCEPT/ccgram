@@ -383,16 +383,21 @@ class MultiplexerSessionBackend:
         return await self.mux.send(target.id, key, enter=False, literal=False, raw=True)
 
     async def send_followup(self, target: Target, text: str) -> bool:
-        if target.provider != "pi":
+        submit_keys = {
+            "pi": "M-Enter",
+            "antigravity": "M-m",
+        }
+        submit_key = submit_keys.get(target.provider)
+        if submit_key is None:
             raise ProtocolError(
                 422,
                 "unsupported_action",
-                "Follow-up input is supported for Pi sessions",
+                "Follow-up input is supported for Pi and Antigravity sessions",
             )
         if not await self.send_text(target, text, enter=False):
             return False
         await asyncio.sleep(0.5)
-        return await self.send_key(target, "M-Enter")
+        return await self.send_key(target, submit_key)
 
     async def select_pane(self, target: Target, pane_id: str) -> Target:
         panes = await self.mux.list_panes(target.id)

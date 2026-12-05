@@ -212,8 +212,8 @@ def load_handlers() -> None:
         sync_command,
     )
 
-    # Lazy: command panels register callbacks and import this registry.
-    from .commands import panel  # noqa: F401
+    # Lazy: command panels and command forward callbacks register with this registry.
+    from .commands import forward, panel  # noqa: F401
 
     # Lazy: handler subpackage modules import callback_registry for the @register_callback decorator; importing them here at module load would cycle
     from .interactive import interactive_callbacks  # noqa: F401

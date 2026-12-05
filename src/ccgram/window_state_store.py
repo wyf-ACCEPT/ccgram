@@ -169,6 +169,9 @@ class WindowState:
     # runtime provider switches so agent exits cannot be mistaken for shell.
     # Appended to preserve positional construction compatibility.
     initial_provider_name: str = ""
+    # Per-window Antigravity submit override: when True, plain chat messages
+    # in this topic submit via Alt+M (prompt.submit_alternate) instead of Enter.
+    altm_submit: bool = False
 
     def to_dict(self) -> dict[str, Any]:  # noqa: C901, PLR0912
         d: dict[str, Any] = {
@@ -209,6 +212,8 @@ class WindowState:
             d["legacy_herdr_archive_user_id"] = self.legacy_herdr_archive_user_id
         if self.legacy_herdr_archive_thread_id is not None:
             d["legacy_herdr_archive_thread_id"] = self.legacy_herdr_archive_thread_id
+        if self.altm_submit:
+            d["altm_submit"] = True
         return d
 
     @classmethod
@@ -249,6 +254,7 @@ class WindowState:
             legacy_herdr_archived=bool(data.get("legacy_herdr_archived", False)),
             legacy_herdr_archive_user_id=data.get("legacy_herdr_archive_user_id"),
             legacy_herdr_archive_thread_id=data.get("legacy_herdr_archive_thread_id"),
+            altm_submit=bool(data.get("altm_submit", False)),
         )
 
 
@@ -686,6 +692,29 @@ class WindowStateStore:
         new_mode = modes[(idx + 1) % len(modes)]
         self.set_tool_call_visibility(window_id, new_mode)
         return new_mode
+
+    # ------------------------------------------------------------------
+    # Antigravity Alt+M submit mode
+    # ------------------------------------------------------------------
+
+    def is_altm_submit(self, window_id: str) -> bool:
+        """Return whether plain messages for *window_id* default to Alt+M."""
+        state = self.window_states.get(window_id)
+        return bool(state.altm_submit) if state else False
+
+    def set_altm_submit(self, window_id: str, enabled: bool) -> None:
+        """Persist per-window Alt+M default submit mode."""
+        state = self.get_window_state(window_id)
+        flag = bool(enabled)
+        if state.altm_submit != flag:
+            state.altm_submit = flag
+            self._schedule_save()
+
+    def toggle_altm_submit(self, window_id: str) -> bool:
+        """Flip per-window Alt+M default submit mode and return the new state."""
+        updated = not self.is_altm_submit(window_id)
+        self.set_altm_submit(window_id, updated)
+        return updated
 
     # ------------------------------------------------------------------
     # Stale state pruning
