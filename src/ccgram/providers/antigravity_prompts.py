@@ -356,36 +356,59 @@ def _build_trust_prompt(lines: list[str], footer_idx: int) -> StatusUpdate | Non
     )
 
 
+def _append_continuation(
+    run: list[tuple[int, bool, str]],
+    line: str,
+    option_indent: int,
+    *,
+    after_blank: bool,
+) -> bool:
+    """Handle a non-empty non-option line inside a numbered run; return True if kept."""
+    indent = len(line) - len(line.lstrip())
+    if indent > option_indent:
+        return True
+    if after_blank:
+        return False
+    prev_num, prev_sel, prev_text = run[-1]
+    run[-1] = (prev_num, prev_sel, f"{prev_text} {line.strip()}")
+    return True
+
+
 def _numbered_options(body: list[str]) -> list[tuple[int, bool, str]] | None:
     """Return the last contiguous ``1..N`` option block holding the ``>`` cursor."""
     best: list[tuple[int, bool, str]] | None = None
     run: list[tuple[int, bool, str]] = []
     has_cursor = False
     option_indent = 0
+    after_blank = False
     for line in body:
         match = _NUMBERED_OPTION_RE.match(line)
         if match is not None:
             number = int(match.group(3))
             is_selected = match.group(2) is not None
             if number == 1:
-                run, has_cursor = [], False
+                run, has_cursor, after_blank = [], False, False
                 option_indent = len(match.group(1)) + (
                     len(match.group(2)) if is_selected else 0
                 )
             if number == len(run) + 1:
                 run.append((number, is_selected, match.group(4)))
                 has_cursor = has_cursor or is_selected
+                after_blank = False
                 if has_cursor and len(run) >= 2:  # noqa: PLR2004
                     best = list(run)
                 continue
-        if run and line.strip() and len(line) - len(line.lstrip()) > option_indent:
+        elif not line.strip():
+            after_blank = after_blank or bool(run)
             continue
-        if not line.strip() and run:
+        elif run and _append_continuation(
+            run, line, option_indent, after_blank=after_blank
+        ):
+            if has_cursor and len(run) >= 2:  # noqa: PLR2004
+                best = list(run)
             continue
-        run, has_cursor = [], False
-    if best is None or len(best) > _MAX_OPTIONS:
-        return None
-    return best
+        run, has_cursor, after_blank = [], False, False
+    return best if best is not None and len(best) <= _MAX_OPTIONS else None
 
 
 def _peer_label(row: str, peer_indent: int) -> str | None:

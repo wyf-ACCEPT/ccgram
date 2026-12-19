@@ -295,3 +295,28 @@ async def test_menu_reply_failure_is_provider_neutral(menu):
     await _route_reply(menu, "theme")
     menu.message.reply_text.assert_awaited_once()
     assert menu.message.reply_text.call_args.args[0] == "Unable to type into the menu."
+
+
+def test_numbered_menu_options_stack_one_per_row_with_esc_and_refresh_shared():
+    from ccgram.providers.base import TerminalControl, TerminalMenu
+
+    approval_menu = TerminalMenu(
+        (
+            TerminalControl("1. Yes, run command", ("1",)),
+            TerminalControl("2. Yes, and always allow in this…", ("2",)),
+            TerminalControl("3. Yes, and always allow for commands that…", ("3",)),
+            TerminalControl("4. No, cancel", ("4",)),
+            TerminalControl("⎋ Esc", ("Escape",)),
+        )
+    )
+    keyboard = build_menu_keyboard(
+        WINDOW, approval_menu, PANE, 7, compact_callback_data
+    )
+    rows = [[btn.text for btn in row] for row in keyboard.inline_keyboard]
+    assert rows == [
+        ["1. Yes, run command"],
+        ["2. Yes, and always allow in this…"],
+        ["3. Yes, and always allow for commands that…"],
+        ["4. No, cancel"],
+        ["⎋ Esc", "🔄"],
+    ]

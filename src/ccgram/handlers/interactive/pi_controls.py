@@ -1,6 +1,7 @@
 """Pure remote-menu presentation; native providers own supported controls."""
 
 from collections.abc import Callable
+import re
 from typing import TYPE_CHECKING
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -26,6 +27,7 @@ MENU_NON_MODAL_INSTRUCTION = (
 )
 MENU_EXPIRED = "This menu has expired. Reply to the current menu."
 _BUTTONS_PER_ROW = 2
+_NUMBERED_CHOICE_RE = re.compile(r"^\d+\.\s")
 
 
 def is_menu_reply(message: Message) -> bool:
@@ -54,14 +56,34 @@ def build_menu_keyboard(
             ),
         )
 
-    controls = [
-        button(control.label, str(index)) for index, control in enumerate(menu.controls)
-    ]
-    rows = [
-        controls[start : start + _BUTTONS_PER_ROW]
-        for start in range(0, len(controls), _BUTTONS_PER_ROW)
-    ]
-    rows.append([button("🔄", "refresh")])
+    indexed = list(enumerate(menu.controls))
+    trailing_esc: InlineKeyboardButton | None = None
+    if indexed and indexed[-1][1].keys == ("Escape",):
+        esc_idx, esc_ctrl = indexed.pop()
+        trailing_esc = button(esc_ctrl.label, str(esc_idx))
+
+    rows: list[list[InlineKeyboardButton]] = []
+    pair_buf: list[InlineKeyboardButton] = []
+    for index, control in indexed:
+        btn = button(control.label, str(index))
+        if _NUMBERED_CHOICE_RE.match(control.label):
+            if pair_buf:
+                rows.append(pair_buf)
+                pair_buf = []
+            rows.append([btn])
+        else:
+            pair_buf.append(btn)
+            if len(pair_buf) == _BUTTONS_PER_ROW:
+                rows.append(pair_buf)
+                pair_buf = []
+    if pair_buf:
+        rows.append(pair_buf)
+
+    refresh_btn = button("🔄", "refresh")
+    if trailing_esc is not None:
+        rows.append([trailing_esc, refresh_btn])
+    else:
+        rows.append([refresh_btn])
     return InlineKeyboardMarkup(rows)
 
 
