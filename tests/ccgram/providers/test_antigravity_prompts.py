@@ -239,3 +239,38 @@ def test_full_approval_modal_takes_precedence_over_subagent_card() -> None:
 
     assert status is not None
     assert status.ui_type == "AntigravityApproval"
+
+
+def test_narrow_wrapped_command_approval_preserves_all_four_options() -> None:
+    capture = (
+        "Command\n" + "─" * 72 + "\nRequesting permission for:\n"
+        "  /Users/dev/.nvm/versions/node/v22.21.1/bin/npx --yes wrangler deploy\n\n"
+        "Run this command?\n"
+        "> 1. Yes, run command\n"
+        "  2. Yes, and always allow in this\n"
+        "conversation for commands that\n"
+        "start with\n"
+        "'/Users/dev/.nvm/versions/\n"
+        "node/v22.21.1/bin/npx --yes\n"
+        "wrangler@4.175.0 depl...'\n"
+        "  3. Yes, and always allow for\n"
+        "commands that start with '/\n"
+        "Users/dev/.nvm/versions/\n"
+        "node/v22.21.1/bin/npx --yes\n"
+        "wrangler@4.175.0 depl...' (Persist\n"
+        "to settings.json)\n"
+        "  4. No, cancel\n\n"
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n"
+    )
+    status = parse_antigravity_prompt(capture)
+
+    assert status is not None
+    assert status.ui_type == "AntigravityApproval"
+    assert status.menu is not None
+    assert [c.label for c in status.menu.controls] == [
+        "1. Yes, run command",
+        "2. Yes, and always allow in this…",
+        "3. Yes, and always allow for commands that…",
+        "4. No, cancel",
+        "⎋ Esc",
+    ]

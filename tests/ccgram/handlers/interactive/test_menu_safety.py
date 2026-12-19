@@ -222,7 +222,7 @@ async def test_codex_tool_approval_taps_send_the_option_digit(display):
     assert 'Allow Computer Use to use "Safari"?' in text
     assert "Unverified" not in text
 
-    data = str(keyboard.inline_keyboard[0][1].callback_data)
+    data = str(keyboard.inline_keyboard[1][0].callback_data)
     await handle_interactive_callback(
         display.query, USER, data, display.update, display.context
     )
