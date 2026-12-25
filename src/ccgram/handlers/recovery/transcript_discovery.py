@@ -240,9 +240,13 @@ async def _find_and_register_transcript(
     )
 
     for provider_name, provider in providers_to_try:
+        # Keep the freshness guard enabled for brand-new hook-capable or
+        # Antigravity sessions that have not bound a session_id yet, so an idle
+        # newly opened window never binds a stale transcript from an earlier day
+        # before its first turn writes a rollout file.
         untracked_sessionless = (
-            provider_name == "antigravity" and not identity.session_id
-        )
+            provider_name == "antigravity" or provider.capabilities.supports_hook
+        ) and not identity.session_id
         max_age = None if (not pane_alive or untracked_sessionless) else 0
         event = await asyncio.to_thread(
             provider.discover_transcript,
