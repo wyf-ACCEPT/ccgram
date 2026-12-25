@@ -33,7 +33,13 @@ from ...worktrees import (
 )
 from ..messaging_pipeline.message_sender import interactive_edit as safe_edit
 from ..messaging_pipeline.message_sender import safe_reply
-from .plan_parser import PROJECT_HINTS, PlanParse, TopicPlan, parse_topic_plan
+from .plan_parser import (
+    PROJECT_HINTS,
+    PlanParse,
+    TopicPlan,
+    parse_agent,
+    parse_topic_plan,
+)
 from .topic_routes import routed_workspace
 from .window_launch_service import WindowLaunchRequest, launch_window
 
@@ -235,6 +241,22 @@ def _resolution_reply(parsed: PlanParse, candidates: list[Path]) -> str:
     )
 
 
+def _topic_title_agent_hint(message: Message) -> tuple[str | None, str | None]:
+    """Extract an agent[:mode] hint if the user named the new Telegram Topic 'codex ...'."""
+    reply_msg = getattr(message, "reply_to_message", None)
+    ftc = getattr(reply_msg, "forum_topic_created", None)
+    raw_title = getattr(ftc, "name", None)
+    if not isinstance(raw_title, str) or not raw_title.strip():
+        return None, None
+    first_token = raw_title.strip().split()[0].strip("·:-—[]()")
+    if not first_token:
+        return None, None
+    spec = parse_agent(first_token)
+    if spec is None or spec.unknown_mode is not None:
+        return None, None
+    return spec.name, spec.mode
+
+
 async def start_from_text(
     *,
     user_id: int,
@@ -254,11 +276,12 @@ async def start_from_text(
     routed = await routed_workspace(message.chat.id if message.chat else None)
     routed_dir = Path(routed.cwd) if routed and routed.cwd else None
     last = routed_dir or _last_project(user_id)
+    hinted_agent, hinted_mode = _topic_title_agent_hint(message)
     parsed = parse_topic_plan(
         text,
         roots=config.projects_roots,
-        default_agent=config.provider_name,
-        default_mode=config.default_mode,
+        default_agent=hinted_agent or config.provider_name,
+        default_mode=hinted_mode or config.default_mode,
         last_project=last,
         git_only=not config.dir_browser_all_dirs,
     )

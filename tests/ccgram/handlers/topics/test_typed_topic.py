@@ -400,3 +400,32 @@ class TestLaunchPlan:
         assert handled is True
         assert launched == []
         assert "Project not found" in message.reply_text.call_args[0][0]
+
+    async def test_topic_title_agent_hint_selects_codex_for_plain_instruction(
+        self, project: Path
+    ) -> None:
+        """Naming the new Telegram Topic 'codex' launches codex even if the message is 'hi'."""
+        msg = _message()
+        msg.reply_to_message.forum_topic_created.name = "codex"
+        launched: list = []
+        ws = WorkspaceRef(workspace_id="ws1", label="Sessions", cwd=str(project))
+        with (
+            patch.object(typed_topic, "routed_workspace", AsyncMock(return_value=ws)),
+            patch.object(
+                typed_topic,
+                "launch_plan",
+                AsyncMock(side_effect=lambda plan, **_: launched.append(plan)),
+            ),
+        ):
+            handled = await start_from_text(
+                user_id=100,
+                thread_id=55,
+                text="hi",
+                message=msg,
+                context=_context({}),
+            )
+
+        assert handled is True
+        assert len(launched) == 1
+        assert launched[0].agent == "codex"
+        assert launched[0].instruction == "hi"
