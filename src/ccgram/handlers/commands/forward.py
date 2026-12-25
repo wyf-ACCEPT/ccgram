@@ -486,6 +486,39 @@ def _command_update(update: Update, message: Message, command: str) -> Update:
     return adapted_update
 
 
+async def _sync_rename_if_requested(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    window_id: str,
+    thread_id: int | None,
+    cc_name: str,
+    args: list[str],
+    display: str,
+) -> str:
+    """Immediately repaint the Telegram topic header after ``/rename <name>``."""
+    if (
+        thread_id is None
+        or cc_name.lower() != "/rename"
+        or not args
+        or not update.message
+    ):
+        return display
+    new_clean = " ".join(args).strip()
+    if not new_clean:
+        return display
+    from ..status.topic_emoji import sync_topic_name
+
+    thread_router.set_display_name(window_id, new_clean, pin=False)
+    with contextlib.suppress(Exception):
+        await sync_topic_name(
+            PTBTelegramClient(context.bot),
+            update.message.chat.id,
+            thread_id,
+            new_clean,
+        )
+    return new_clean
+
+
 async def forward_command_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -612,6 +645,9 @@ async def forward_command_handler(
     )
     if thread_id is not None:
         record_command(user.id, thread_id, cc_slash)
+    display = await _sync_rename_if_requested(
+        update, context, window_id, thread_id, cc_name, args, display
+    )
     confirmation = f"⚡ [{display}] Sent: {cc_slash}"
     # Picker hint only fires when no args were forwarded: picker commands that
     # accept a direct value (e.g. /model gpt-5) apply it without opening the
