@@ -227,6 +227,16 @@ class TestResolveLaunchCommand:
 
         assert resolve_launch_command(provider, approval_mode="yolo") == expected
 
+    def test_codex_under_hc_multiplexer_adds_no_daemon(self, monkeypatch) -> None:
+        from ccgram.providers import resolve_launch_command
+
+        monkeypatch.setenv("CCGRAM_MULTIPLEXER", "hc")
+        assert resolve_launch_command("codex") == "codex --no-daemon"
+        assert (
+            resolve_launch_command("codex", approval_mode="yolo")
+            == "codex --no-daemon --dangerously-bypass-approvals-and-sandbox"
+        )
+
     def test_gemini_yolo_keeps_the_hardened_settings_env(self) -> None:
         from ccgram.providers import resolve_launch_command
 

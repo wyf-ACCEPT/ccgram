@@ -1779,6 +1779,56 @@ class TestMaybeDiscoverTranscript:
         assert discover_call.args[0] == mock_provider.discover_transcript
         assert discover_call.kwargs["max_age"] == 0
 
+    async def test_passes_max_age_none_when_hook_provider_not_yet_bound(self) -> None:
+        from ccgram.handlers.recovery.transcript_discovery import (
+            discover_and_register_transcript,
+        )
+
+        mock_provider = MagicMock()
+        mock_provider.capabilities.supports_hook = True
+        mock_provider.capabilities.chat_first_command_path = False
+        mock_provider.capabilities.name = "codex"
+        mock_provider.discover_transcript.return_value = None
+
+        with (
+            patch(
+                "ccgram.handlers.recovery.transcript_discovery.session_manager"
+            ) as mock_sm,  # noqa: F841
+            patch("ccgram.window_state_ports.identity_state.window_store") as mock_ws,  # noqa: F841
+            patch(
+                "ccgram.handlers.recovery.transcript_discovery.get_provider_for_window",
+                return_value=mock_provider,
+            ),
+            patch(
+                "ccgram.handlers.recovery.transcript_discovery.session_map_prefix"
+            ) as mock_config,
+            patch(
+                "ccgram.handlers.recovery.transcript_discovery.tmux_manager"
+            ) as mock_tmux,
+            patch(
+                "ccgram.handlers.recovery.transcript_discovery.asyncio"
+            ) as mock_asyncio,
+        ):
+            mock_ws.window_states = {
+                "@7": MagicMock(
+                    session_id="",
+                    cwd="/proj",
+                    transcript_path="",
+                    provider_name="codex",
+                )
+            }
+            mock_config.return_value = "ccgram:"
+            mock_tmux.find_window_by_id = AsyncMock(
+                return_value=MagicMock(pane_current_command="codex")
+            )
+            mock_tmux.get_pane_title = AsyncMock(return_value="")
+            mock_asyncio.to_thread = AsyncMock(return_value=None)
+            await discover_and_register_transcript("@7", adapter=MagicMock())
+
+        discover_call = mock_asyncio.to_thread.call_args_list[0]
+        assert discover_call.args[0] == mock_provider.discover_transcript
+        assert discover_call.kwargs["max_age"] is None
+
     async def test_passes_max_age_none_when_pane_not_alive(self) -> None:
         from ccgram.handlers.recovery.transcript_discovery import (
             discover_and_register_transcript,

@@ -414,6 +414,16 @@ def resolve_launch_command(
 
         command = shlex.quote(resolve_antigravity_executable())
 
+    # Under Herdr Core (hc), Codex must run with --no-daemon so hooks and
+    # commands stay inside this terminal rather than attaching to a shared
+    # app-server daemon carrying a different terminal's HC_TERMINAL_ID.
+    if (
+        provider == "codex"
+        and not override
+        and os.environ.get("CCGRAM_MULTIPLEXER", "").strip().lower() == "hc"
+    ):
+        command = f"{command} --no-daemon"
+
     # CCGRAM_GEMINI_COMMAND overrides stay fully user-controlled.
     # For ccgram-managed Gemini launches, force stable shell mode defaults.
     if provider == "gemini" and not override:
